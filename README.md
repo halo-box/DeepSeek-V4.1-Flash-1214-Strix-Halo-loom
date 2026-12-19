@@ -25,12 +25,12 @@ Measured with the functions of [sparkDash](https://github.com/MiaAI-Lab/sparkDas
 
 | Concurrency | Aggregate (tok/s) | Per stream (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| **x1** | **34.4** | 34.4 | `466 ms` |
+| **x1** | **31.1** | 31.1 | `466 ms` |
 | **x2** | **41.5** | 20.7 | `577 ms` |
 | **x3** | **51.1** | 17.0 | `622 ms` |
 | **x4** | **61.8** | 15.5 | `767 ms` |
 
-x1 is the median of 12 runs between 27.9 and 36.6: sampling changes how many drafts are accepted. Two to four streams run without drafts, which is faster
+x1 is the mean of 30 runs between 26.7 and 36.9: the sampled text decides how many drafts are accepted. (An earlier version of this page said 34.4, from fewer runs.) Two to four streams run without drafts, which is faster
 here. Greedy, thinking off, one stream: 29 tok/s on prose, 43 on code, 77 repeating a file.
 
 ### Prefill: sparkDash (4K to 256K)
