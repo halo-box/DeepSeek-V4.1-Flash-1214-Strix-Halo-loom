@@ -1,49 +1,13 @@
-# Tricks from Mia (TensorFold) and loom-fun, and where we stand
+# The optimizations, where they come from, and what they gained here
 
 Working notes for DeepSeek-V4.1-Flash-1214 (DS4) on Strix Halo with Mia's EXL3 quant, in the order we learned things: later sections correct earlier
 ones, and the README has the current numbers. Paths under `ref/` and `.local/` are local copies of the sources named here.
-Goal: match or beat Mia's recipe for prefill (PP) and decode (TG), one and several streams, with 1M tokens of KV.
 
 Sources
-- **Mia / TensorFold**: `ref/tensorfold` (zig `zig/src/families/deepseek_v41`, CUDA `zig/kernels/cuda`). Live on one DGX Spark:
-  One DGX Spark running it unchanged was the comparison machine; its `TF_*` environment lists the recipe's switches.
+- **Mia / TensorFold**: `ref/tensorfold` (zig `zig/src/families/deepseek_v41`, CUDA `zig/kernels/cuda`).
 - **loom-fun**: `huggingface.co/loom-fun/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-loom`, sources in `.local/lf_ds4/program` (git-ignored; fetch
   again if missing). Same model in Loom on gfx1151 ("Gorgon Halo", 192 GB), other quant (GGUF IQ). Credits Gufo and Lucebox (MIT).
 - **Official**: `ref/ds-inference/model.py`.
-
-## Numbers (2026-12-19, commit 3dfc409)
-
-Same prompts, same script (`tools/compare_servers.py`), greedy, thinking off, tok/s:
-
-| | ours | Mia on a DGX Spark |
-|---|---:|---:|
-| Rome paragraph, x1 | 30.4 | 36.3 |
-| CPU cache, x1 | 34.0 | 44.7 |
-| Python CSV, x1 | 44.6 | 63.9 |
-| count to forty, x1 | 59.4 | 97.2 |
-| long texts, x1 | 27.5 | 35.5 |
-| long texts, x2 total | 40.4 | 57.7 |
-| long texts, x3 total | 48.8 | 66.4 |
-| long texts, x4 total | 57.6 | 80.6 |
-
-| repeat a 1,800-character file (`tools/compare_copying.py`) | 68 (cap 3: 53) | 153 |
-| rename a function in it | 64 (cap 3: 52) | 126 |
-
-Served results of the drafting work (b6acf1a, state fix after it): drafted and undrafted text equal on 10 prompts, a second turn and 4
-streams. Cap 7 against 3: Rome 29.0 / 30.1, Python 41.7 / 44.0, copying 68 / 53. Drafting on 2 / 3 / 4 streams (`SPEC_OCC_MIN=5`): 36 / 37 / 41
-against 40 / 49 / 58 without, so it stays off.
-
-Her published 34 / 49 / 56.7 / 59.8 are from other prompts: do not compare against them.
-
-Mia's PP on real text (`tools/compare_prefill.py`, cold): 960 at 1K, 1,260 at 2K, 1,370 at 3.5K, 1,630 at 9K, 1,700 at 18K. Her
-published ~2,100 is not what this text gives. Ours with the same script, cold, 4,096-token chunks, drafter loaded,
-117.9 GB: 680 at 1K, 890 at 2K (610 just past 2,048), 930 at 3.5K, 1,030 at 8-9K, 1,050 at 14K. Before the prefill work: 490 / 465 / 600.
-
-loom-fun (its README): PP 1,147 at 2K, 1,330 at 8K, 1,427 at 33K, 1,437 at 66K; TG 20 plain, 28.8 drafted (temperature 1).
-Ours PP, real text: 620-690 first read, ~740 with the Engram rows in the page cache (1,536-token chunks).
-
-Mia's measured step table (from her server's `calib-zig-*.json`), ms by rows in the step: 1: 38.7, 2: 44.7, 3: 50.2, 4: 54.8, 5: 59.1, 8: 68.9,
-16: 90.7; draft pass 5.65. In use: 2.30 drafts and 1.37 accepted a round (2.37 tokens a round) over 80K rounds.
 
 ## Decode
 
@@ -55,7 +19,7 @@ Mia's measured step table (from her server's `calib-zig-*.json`), ms by rows in 
 | Markov step over a shortlist | both | **done** (margin 20) | |
 | Dense kernels take 8 rows a weight read, only live rows | loom-fun | **done** `_b8`, `_lv`; row loops of 1, 2, 4, 6, 8; verify and drafter heads too | dense reads already run at ~206 of 240 GB/s up to 4 rows. Dense reads of a step, standalone (`x3k/bench_step.py`): 38 ms at 1 row, 43 at 4, 50 at 6 (61 before the 6-row loop), 61 at 8. An 8-row step with <= 4 live rows still costs 2-4 ms more than a 4-row step |
 | **Copy drafting** (longest suffix match in the history) | both | **done** `x3k/gen_dspcopy.py` | match 4 .. 63 over the row's whole history, ties to the newest; her bands, priors and decays; up to 7 drafts (the server's packet holds 8 rows; hers go to 16). Needs `--draft-depth 7` to pay: depth 3 also caps copies at 3. Off: `DSP_COPY_MIN=64` |
-| **Wide steps**: 5 to 16 rows cheap, so depth 5 and long copies pay | Mia | **done** for the dense layers `x3k/gen_x3mm16.py`, open for the experts | estimated round: 72 ms at 4 rows, 94 at 6, 119 at 8 (hers 55 / 62 / 69 without the draft pass): our 8-row loops are compute-bound. DSpark stays at 3 drafts (`DSP_DEPTH`) |
+| **Wide steps**: 5 to 16 rows cheap, so depth 5 and long copies pay | Mia | **done** for the dense layers `x3k/gen_x3mm16.py`, open for the experts | estimated round: 72 ms at 4 rows, 94 at 6, 119 at 8: our 8-row loops are compute-bound. DSpark stays at 3 drafts (`DSP_DEPTH`) |
 | **Drafting with several streams**, depths chosen together | Mia | **built, still gated off** `ds4_dsp_plan` | `draft/joint.zig`: best marginal gains first, scanned against the cost of all live rows. Build with `SPEC_OCC_MIN=3` (2 streams draft) or `5` (up to 4) and measure; the cost model expects a small gain at 2 streams and about none at 4 |
 | Compact the verify step (drop cut rows, do not just mask them) | loom-fun | **done**, in `ds4_dsp_plan` | `ds41_igpu_dspark_compact_target`; packets of at most 64 live rows are packed, so live rows are a prefix and the `_lv` matvecs follow them. Off: `DSP_COMPACT=0` |
 | No draft pass in a round of sure copies | both | built, off | `DSP_SKIP=0.8`: every drafter launch gets an indirect grid (0 when all streams copy); its cost is not measured |
@@ -88,7 +52,7 @@ Benchmarks: the GPU is shared and its clock follows the load, so compare under s
 
 | Trick | Who | Us | Source / notes |
 |---|---|---|---|
-| KV in the model's own packed formats (Mia: 1,790 B a token) | official, loom-fun, Mia | **done** `x3k/gen_ds4kv.py` | **890 B a token** (was 6,144): the official model does quantize its cache, after norm and RoPE: compressed rows E2M1 x E4M3 scale per 16 (288 B), indexer keys E2M1 x E8M0 per 32 (68 B), window K E4M3 x E8M0 per 32 (528 B, also what the epoch itself attends to), indexer queries E2M1 x E8M0. Ratio-2 sources store 8 rows a page of 16 positions. One plane of 14,240 B pages. `DS4_KV=f16` at build time: the former program, byte for byte |
+| KV in the model's own packed formats | official, loom-fun, Mia | **done** `x3k/gen_ds4kv.py` | **890 B a token** (was 6,144): the official model does quantize its cache, after norm and RoPE: compressed rows E2M1 x E4M3 scale per 16 (288 B), indexer keys E2M1 x E8M0 per 32 (68 B), window K E4M3 x E8M0 per 32 (528 B, also what the epoch itself attends to), indexer queries E2M1 x E8M0. Ratio-2 sources store 8 rows a page of 16 positions. One plane of 14,240 B pages. `DS4_KV=f16` at build time: the former program, byte for byte |
 | Drafter cache as a 128-token window | Mia | **done** | 406 KB in each row slot (256 positions, so rejected drafts never reach the window) in place of 3,084 B a token; the paged token history (4 B) stays. A proposal at a fork position reads the reader slot: it runs before the target's fork copy |
 | Indexer scratch bounded, scored in strips | Mia | **done** `x3k/gen_ds4idx.py` | was context x 4 B x chunk rows (17 GB at 1M with 4,096-token chunks, 268 MB at 16K). Now 151 MB over `%xr` / `%part` in prefill, at most 64 MiB in decode, both in the step's scratch |
 | Scores of a row split over workgroups, WMMA in decode too | | **done** | one row, one index layer: 449 -> 36 us at 4K (ratio 2), 12.5 -> 0.32 ms (ratio 2) and 24.9 -> 0.70 ms (ratio 1) at 131K. There are 8 index layers a token. At 1M: 7.7 ms for layer 20 and 2.6 ms for each ratio-2 source, mostly the single-workgroup top-512 pick |
@@ -109,7 +73,6 @@ Benchmarks: the GPU is shared and its clock follows the load, so compare under s
 
 - Read how both do it first, then change ours. Compare on the same prompts on both servers.
   The prefill rewrites since `93777d3` are not yet checked against the reference.
-- Credit TensorFold / Mia, loom-fun, Gufo, Lucebox, exllamav3 and DeepSeek in the recipe.
 
 ## Memory lessons
 
@@ -121,16 +84,6 @@ Benchmarks: the GPU is shared and its clock follows the load, so compare under s
 - Loom 0.3.0 compiled a scalar f16 multiply by a constant wrongly in `ds4_attn_pf_r*` (the scale came out near zero): the packed readers scale in f32.
 - The server writes a row's reader / writer slot only into the target's page table, not into the draft table: state in the row slot needs the target's `%origins`.
 - Temporary files go to `.local`: the system's temporary directory is in RAM on this machine, and 37 GB there froze it (2026-12-19, 05:20).
-
-## Scoreboard: sparkDash (Mia's own benchmark), 2026-12-19
-
-`tools/sparkdash/run.mjs`: prose, temperature 1, top_k 20, thinking on, 400 tokens, total tok/s, median of 3; prefill on word filler.
-
-| | Mia published | Mia, measured here | ours (packed KV, 1M context, depth 7) |
-|---|---:|---:|---:|
-| prefill 4K / 8K | 2,058 / 2,145 | 2,046 / 2,090 | 1,292 / 1,261 |
-| prefill 16K / 32K | 2,140 / 2,118 | not run (her memory guard) | 1,318 / 1,245 |
-| decode x1 / x2 / x3 / x4 | 34.0 / 49.0 / 56.7 / 59.8 | 32.6 / 48.0 / 55.3 / 60.5 | 35.2 / 41.5 / 51.1 / 62.2 |
 
 ## A false index.assume is undefined behaviour
 

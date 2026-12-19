@@ -7,7 +7,7 @@ decoding and copy drafting, a 1,048,576-token context and four conversations at 
 
 > **Status: first release, 2026-12-19.** Measured on one machine.
 
-It is a port of [Mia's AI Lab's One-DGX-Spark recipe](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark) to AMD's
+It is built on [Mia's AI Lab's One-DGX-Spark recipe](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark), rewritten for AMD's
 [Loom](https://github.com/ROCm/hrx-system) compiler, and serves
 [her 1.55 bpw EXL3 quant](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark) unmodified. The ideas are mostly hers, TensorFold's
 and loom-fun's: see [CREDITS.md](CREDITS.md).
@@ -19,40 +19,34 @@ and loom-fun's: see [CREDITS.md](CREDITS.md).
 
 ## Performance (1x Strix Halo, sparkDash)
 
-Measured with the functions of [sparkDash](https://github.com/MiaAI-Lab/sparkDash), Mia's own benchmark, with the settings of her README, at the defaults
-below. The "DGX Spark" columns are her published numbers. We ran the same script against her recipe on a DGX Spark (decode, and prefill up to 8K tokens) and
-got them within 5%.
+Measured with the functions of [sparkDash](https://github.com/MiaAI-Lab/sparkDash) at the defaults below.
 
 ### Decode: sparkDash Prose (`temp 1`, thinking on, `top_k 20`)
 
-| Concurrency | Aggregate (tok/s) | Per stream (tok/s) | TTFT | DGX Spark, aggregate |
-| --- | ---: | ---: | ---: | ---: |
-| **x1** | **34.4** | 34.4 | `466 ms` | 34.0 |
-| **x2** | **41.5** | 20.7 | `577 ms` | 49.0 |
-| **x3** | **51.1** | 17.0 | `622 ms` | 56.7 |
-| **x4** | **61.8** | 15.5 | `767 ms` | 59.8 |
+| Concurrency | Aggregate (tok/s) | Per stream (tok/s) | TTFT |
+| --- | ---: | ---: | ---: |
+| **x1** | **34.4** | 34.4 | `466 ms` |
+| **x2** | **41.5** | 20.7 | `577 ms` |
+| **x3** | **51.1** | 17.0 | `622 ms` |
+| **x4** | **61.8** | 15.5 | `767 ms` |
 
 x1 is the median of 12 runs between 27.9 and 36.6: sampling changes how many drafts are accepted. Two to four streams run without drafts, which is faster
-here. This test favours us. Greedy, thinking off, one stream, we get 29 tok/s on prose, 43 on code and 77 repeating a file, where her recipe on a DGX Spark
-gets 36, 64 and 153.
+here. Greedy, thinking off, one stream: 29 tok/s on prose, 43 on code, 77 repeating a file.
 
 ### Prefill: sparkDash (4K to 256K)
 
-| Context | Prompt tokens | Prefill (tok/s) | TTFT | DGX Spark |
-| --- | ---: | ---: | ---: | ---: |
-| **4K** | `4,111` | **1,407** | `3.31 s` | 2,058 |
-| **8K** | `8,215` | **1,336** | `6.54 s` | 2,145 |
-| **16K** | `16,405` | **1,348** | `12.56 s` | 2,140 |
-| **32K** | `32,790` | **1,282** | `25.96 s` | 2,118 |
-| **64K** | `65,559` | **1,267** | `52.14 s` | 2,052 |
-| **128K** | `131,097` | **1,221** | `107.74 s` | 1,932 |
-| **256K** | `262,167` | **1,124** | `233.57 s` | 1,750 |
+| Context | Prompt tokens | Prefill (tok/s) | TTFT |
+| --- | ---: | ---: | ---: |
+| **4K** | `4,111` | **1,407** | `3.31 s` |
+| **8K** | `8,215` | **1,336** | `6.54 s` |
+| **16K** | `16,405` | **1,348** | `12.56 s` |
+| **32K** | `32,790` | **1,282** | `25.96 s` |
+| **64K** | `65,559` | **1,267** | `52.14 s` |
+| **128K** | `131,097` | **1,221** | `107.74 s` |
+| **256K** | `262,167` | **1,124** | `233.57 s` |
 
 Runs differ by 2 to 4%, and a hot machine is slower. Real text and code is slower than this filler: about 960 tok/s at 3.7K tokens and 1,020 to 1,100 from 7K
 to 14K. Prompts under 2K run at about 1,000.
-
-**A DGX Spark is 1.5 to 1.7 times as fast at prefill.** Its tensor cores have an FP8 instruction that does twice the work of FP16, and her kernels use it. This
-GPU has none; we measured its int8 and FP16 matrix units at the same 57 TFLOPS.
 
 ---
 
@@ -67,10 +61,9 @@ inference code including its cache compression. How often is the served token al
 | --- | ---: |
 | This recipe, drafting on | 272 of 276 (98.6%) |
 | This recipe, drafting off | 270 of 277 (97.5%) |
-| Mia's recipe on a DGX Spark | 262 of 270 (97.0%) |
 
-That is far too little text to rank the two. It checks that this port computes the same model, not how good the model is: see Mia's README for her quality
-benchmarks of the quant. We have not run them on this port. Tool: `ds4/judge_replies.py`.
+This checks that the kernels compute the model correctly, not how good the model is: for quality benchmarks of the quant, see its author's README. We have
+not run those here. Tool: `ds4/judge_replies.py`.
 
 Recall: three access codes hidden at 2%, 35% and 80% of a prompt of real code, all found at 3K, 14K, 53K and 200K tokens. The context goes to 1,048,576
 tokens; the longest prompt we have run is 262,167.
