@@ -71,11 +71,17 @@ def hrx_loom_identity():
     return "unknown"
 
 
+def skills_dir(ks):
+    """The skills tree of the kit: KIT_SOURCE's own path, else LOOM_KB_ROOT's parent (a published kit names no path)."""
+    kb = ks.get("kb_root") or os.environ.get("LOOM_KB_ROOT")
+    return ks.get("skills_root") or (kb and os.path.dirname(os.path.abspath(kb)))
+
+
 def sdk_pin(kit=HERE):
     """The SDK the kit's programs need (llm_config.json "sdk"): loom-setup/sdk.json of the skills tree the kit came from."""
     src = os.path.join(kit, "KIT_SOURCE")
     ks = json.load(open(src, encoding="utf-8")) if os.path.isfile(src) else {"skills_root": os.path.join(kit, "..", "..")}
-    skills = ks.get("skills_root") or (ks.get("kb_root") and os.path.dirname(ks["kb_root"]))   # an older KIT_SOURCE: loom-kb's parent
+    skills = skills_dir(ks)
     path = os.path.join(skills, "loom-setup", "sdk.json") if skills else "loom-setup/sdk.json"
     if not skills or not os.path.isfile(path):
         sys.exit(f"kit_source: no {path}: make the kit with apply_example.sh from a loom-skills tree that has skills/loom-setup")
@@ -88,7 +94,7 @@ def sdk_tools(kit=HERE):
     src = os.path.join(kit, "KIT_SOURCE")
     ks = json.load(open(src, encoding="utf-8")) if os.path.isfile(src) else {"skills_root": os.path.join(kit, "..", "..")}
     sdk_pin(kit)   # the same lookup; exits loudly when it fails
-    sys.path.insert(0, os.path.join(ks.get("skills_root") or os.path.dirname(ks["kb_root"]), "loom-setup", "scripts"))
+    sys.path.insert(0, os.path.join(skills_dir(ks), "loom-setup", "scripts"))
     import sdk_pin as tools
     return tools
 
