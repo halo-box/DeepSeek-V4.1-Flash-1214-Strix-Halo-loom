@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.venv-loom/
+.cache/
+.local/
+ref/
+build/
+logs/
+run/
+results/
+scripts/local.sh

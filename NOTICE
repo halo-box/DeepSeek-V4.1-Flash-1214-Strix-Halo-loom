@@ -1,0 +1,14 @@
+DeepSeek-V4.1-Flash-1214 on AMD Strix Halo with Loom
+Copyright 2026 the halo-box contributors. MIT License (see LICENSE).
+
+kit/ is a modified copy of the model kit of loom-skills (https://github.com/loom-fun/loom-skills), Copyright (c) 2026 Loom Fun contributors, MIT
+License. Changed for this model: gen_ds4.py, gen_ds4_draft.py and ds4_engram.py are new, build.py, gen_nemochonk.py and draft/ are adapted.
+
+start.sh, stop.sh, scripts/prepare.sh, scripts/config.sh and scripts/memguard.sh follow the scripts of
+https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark, Copyright 2026 MiaAI-Lab, Apache License, Version 2.0, changed for Loom.
+The kernels in x3k/ are written for Loom; several follow the design of TensorFold's (https://github.com/ashhart/TensorFold, Copyright 2026
+TensorFold contributors, Apache License, Version 2.0).
+
+ds4/chat/encoding and ds4/model/inference_config.json are from DeepSeek-V4.1-Flash-1214, Copyright (c) 2023-2026 DeepSeek, MIT License.
+
+No model weights are distributed here.

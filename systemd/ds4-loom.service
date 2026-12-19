@@ -1,0 +1,22 @@
+# Optional user service. Copy to ~/.config/systemd/user/, set WorkingDirectory to the recipe checkout, then
+#   systemctl --user daemon-reload && systemctl --user enable --now ds4-loom
+# Stop with `systemctl --user stop ds4-loom` (it runs ./stop.sh).
+[Unit]
+Description=DeepSeek-V4.1-Flash-1214 on Loom (Strix Halo)
+After=network-online.target
+StartLimitIntervalSec=30min
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=/absolute/path/to/recipe
+Environment=FOREGROUND=1 PREPARE=0
+ExecStart=/usr/bin/bash ./start.sh
+ExecStop=/usr/bin/bash ./stop.sh
+Restart=on-failure
+RestartSec=60s
+TimeoutStartSec=20min
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=default.target

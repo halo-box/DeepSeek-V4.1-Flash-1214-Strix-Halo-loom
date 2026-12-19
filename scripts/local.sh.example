@@ -1,0 +1,9 @@
+# Copy to scripts/local.sh and edit. Sourced by scripts/config.sh before its defaults.
+# MODEL_DIR=/srv/models/DeepSeek-V4.1-Flash-1214-One-DGX-Spark
+# ENGRAM_DIR=/srv/models/DeepSeek-V4.1-Flash-1214
+# WORK_DIR=/srv/models/ds41-1214-loom
+# PORT=8888
+# SERVED_NAME=deepseek-v4.1-flash
+# CONTEXT=262144
+# HOST=0.0.0.0
+# DRAFT_DEPTH=0

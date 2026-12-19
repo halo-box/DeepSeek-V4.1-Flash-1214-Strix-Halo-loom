@@ -1,0 +1,741 @@
+// ---- DeepSeek-V4.1 (DSML tool calls) ---------------------------------------------------------------------
+// Appended to control.loom by build.py when chat.call_format == "deepseek_v4" (the generic chat_begin/chat_message/
+// chat_end/render_tool/parse_tools/output_next/complete_text are renamed away). Python model: chat_probe.ds_*,
+// verified against the model's Jinja template and DeepSeek's encoding/encoding.py.
+// Prompt: <｜begin▁of▁sentence｜>, then one <｜System｜> block when thinking is on, the first message is a system message
+// or tools are given: [Reasoning Effort: N (...)\n\n] + first system text + [\n\n## Tools ... schemas ... \n].
+// User messages and tool results share one <｜User｜> turn (pieces joined by a blank line; a result is
+// <tool_result>x</tool_result>); a later system message is <｜System｜>x. An assistant turn after a user turn or a later
+// system message opens with <｜Assistant｜> + <think> (reasoning shown) or </think>; it renders [reasoning</think>] +
+// content + [\n\n<｜DSML｜ calls>\n invokes \n</｜DSML｜ calls>] + <｜end▁of▁sentence｜>. Reasoning is shown with thinking
+// on, for turns after the last user (or later system) message, or for every turn when the request declares tools.
+// Generated calls are converted to hermes text for the generic @hermes_calls parser.
+
+// A decoded string member of the object at r[b, b+l) (empty when absent or not a string).
+func.def @ds_string(%r: buffer, %b: i64, %l: i64, %key: buffer) -> (buffer) {
+  %empty = global.load @empty : buffer
+  %zero64 = scalar.constant 0 : i64
+  %f, %vb, %vl, %vt = func.call @json_lookup(%r, %b, %l, %key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %is_string = scalar.cmpi eq, %vt, %zero64 : i64
+  %ok = scalar.andi %f, %is_string : i1
+  %result = scf.if %ok -> (buffer) {
+    %v = func.call @json_key(%r, %vb, %vl) : (buffer, i64, i64) -> (buffer)
+    scf.yield %v : buffer
+  } else {
+    scf.yield %empty : buffer
+  }
+  func.return %result : buffer
+}
+
+// A + "\n\n" + B, or B alone when A is the first piece.
+func.def @ds_blank_join(%a: buffer, %b: buffer, %later: i1) -> (buffer) {
+  %empty = global.load @empty : buffer
+  %blank = global.load @ds_blank : buffer
+  %gap = scf.select %later, %blank, %empty : buffer
+  %value = func.call @join4(%a, %gap, %b, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+  func.return %value : buffer
+}
+
+// Content of a request message: a JSON string, or the "text" parts of an array joined by a blank line.
+func.def @ds_content(%r: buffer, %found: i1, %b: i64, %l: i64, %t: i64) -> (buffer) {
+  %empty = global.load @empty : buffer
+  %zero64 = scalar.constant 0 : i64
+  %array_type = scalar.constant 3 : i64
+  %false = scalar.constant false : i1
+  %is_string = scalar.cmpi eq, %t, %zero64 : i64
+  %is_array = scalar.cmpi eq, %t, %array_type : i64
+  %use_string = scalar.andi %found, %is_string : i1
+  %use_array = scalar.andi %found, %is_array : i1
+  %result = scf.if %use_string -> (buffer) {
+    %v = func.call @json_key(%r, %b, %l) : (buffer, i64, i64) -> (buffer)
+    scf.yield %v : buffer
+  } else {
+    %w = scf.if %use_array -> (buffer) {
+      %origin = index.constant 0 : offset
+      %c0 = index.constant 0 : index
+      %c1 = index.constant 1 : index
+      %elements, %et, %ec = func.call @members_range(%r, %b, %l) : (buffer, i64, i64) -> (buffer, i32, i64)
+      %bounded = scalar.assume %ec [range(%ec, 0, 2147483647)] : i64
+      %extent = index.cast %bounded : i64 to index
+      %records = buffer.view %elements[%origin] : buffer -> view<[%extent]x5xi64>
+      %type_key = global.load @ds_k_type : buffer
+      %text_key = global.load @ds_k_text : buffer
+      %joined, %started = scf.for %i = [%c0 to %extent step %c1](%acc = %empty : buffer, %any = %false : i1) -> (buffer, i1) {
+        %pb = view.load %records[%i, 2] : view<[%extent]x5xi64> -> i64
+        %pl = view.load %records[%i, 3] : view<[%extent]x5xi64> -> i64
+        %pt = view.load %records[%i, 4] : view<[%extent]x5xi64> -> i64
+        %object_type = scalar.constant 2 : i64
+        %is_object = scalar.cmpi eq, %pt, %object_type : i64
+        %kind = scf.if %is_object -> (buffer) {
+          %k = func.call @ds_string(%r, %pb, %pl, %type_key) : (buffer, i64, i64, buffer) -> (buffer)
+          scf.yield %k : buffer
+        } else {
+          scf.yield %empty : buffer
+        }
+        %is_text = func.call @equal(%kind, %text_key) : (buffer, buffer) -> (i1)
+        %next, %next_any = scf.if %is_text -> (buffer, i1) {
+          %piece = func.call @ds_string(%r, %pb, %pl, %text_key) : (buffer, i64, i64, buffer) -> (buffer)
+          %j = func.call @ds_blank_join(%acc, %piece, %any) : (buffer, buffer, i1) -> (buffer)
+          %true = scalar.constant true : i1
+          scf.yield %j, %true : buffer, i1
+        } else {
+          scf.yield %acc, %any : buffer, i1
+        }
+        scf.yield %next, %next_any : buffer, i1
+      }
+      scf.yield %joined : buffer
+    } else {
+      scf.yield %empty : buffer
+    }
+    scf.yield %w : buffer
+  }
+  func.return %result : buffer
+}
+
+// Text content parts (kind 0) of a message joined by a blank line; image parts are rejected.
+func.def @ds_parts(%content: buffer, %parts: buffer, %part_count: i64) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %text_kind = scalar.constant 0 : i32
+  %bounded_count = scalar.assume %part_count [range(%part_count, 1, 4096)] : i64
+  %count = index.cast %bounded_count : i64 to index
+  %records = buffer.view %parts[%origin] : buffer -> view<[%count]x6xi32>
+  %empty = global.load @empty : buffer
+  %result = scf.for %i = [%c0 to %count step %c1](%text = %empty : buffer) -> (buffer) {
+    %kind = view.load %records[%i, 0] : view<[%count]x6xi32> -> i32
+    %is_text = scalar.cmpi eq, %kind, %text_kind : i32
+    func.call @check(%is_text) : (i1)
+    %source32 = view.load %records[%i, 1] : view<[%count]x6xi32> -> i32
+    %length32 = view.load %records[%i, 2] : view<[%count]x6xi32> -> i32
+    %source64 = scalar.extui %source32 : i32 to i64
+    %length64 = scalar.extui %length32 : i32 to i64
+    %piece = func.call @json_range(%content, %source64, %length64) : (buffer, i64, i64) -> (buffer)
+    %later = index.cmp ne, %i, %c0 : index
+    %next = func.call @ds_blank_join(%text, %piece, %later) : (buffer, buffer, i1) -> (buffer)
+    scf.yield %next : buffer
+  }
+  func.return %result : buffer
+}
+
+// A member of chat_template_kwargs (not found when the request has no kwargs object).
+func.def @ds_kwarg(%request: buffer, %has_kwargs: i1, %b: i64, %l: i64, %key: buffer) -> (i1, i64, i64, i64) {
+  %zero64 = scalar.constant 0 : i64
+  %false = scalar.constant false : i1
+  %f, %vb, %vl, %vt = scf.if %has_kwargs -> (i1, i64, i64, i64) {
+    %ff, %fb, %fl, %ft = func.call @json_lookup(%request, %b, %l, %key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+    scf.yield %ff, %fb, %fl, %ft : i1, i64, i64, i64
+  } else {
+    scf.yield %false, %zero64, %zero64, %zero64 : i1, i64, i64, i64
+  }
+  func.return %f, %vb, %vl, %vt : i1, i64, i64, i64
+}
+
+// A boolean switch: true or false when the value is one, else CURRENT (absent or null leaves it).
+func.def @ds_flag(%found: i1, %type: i64, %current: i1) -> (i1) {
+  %true_type = scalar.constant 4 : i64
+  %false_type = scalar.constant 5 : i64
+  %true = scalar.constant true : i1
+  %false = scalar.constant false : i1
+  %is_true_type = scalar.cmpi eq, %type, %true_type : i64
+  %is_false_type = scalar.cmpi eq, %type, %false_type : i64
+  %is_true = scalar.andi %found, %is_true_type : i1
+  %is_false = scalar.andi %found, %is_false_type : i1
+  %a = scf.select %is_true, %true, %current : i1
+  %result = scf.select %is_false, %false, %a : i1
+  func.return %result : i1
+}
+
+// Thinking, as the template decides it: on by default; reasoning_effort "none" (top level, else
+// chat_template_kwargs) turns it off; then enable_thinking (top level, then kwargs), kwargs.thinking and
+// kwargs.thinking_mode ("chat" / "thinking") override it, the later the stronger.
+func.def @ds_thinking(%request: buffer) -> (i1) {
+  %empty = global.load @empty : buffer
+  %zero64 = scalar.constant 0 : i64
+  %true = scalar.constant true : i1
+  %false = scalar.constant false : i1
+  %string_type = scalar.constant 0 : i64
+  %object_type = scalar.constant 2 : i64
+  %request_bytes = buffer.length %request
+  %request_length = index.cast %request_bytes : offset to i64
+  %kwargs_key = global.load @kwargs_key : buffer
+  %effort_key = global.load @effort_key : buffer
+  %thinking_key = global.load @thinking_key : buffer
+  %flag_key = global.load @ds_k_thinking : buffer
+  %mode_key = global.load @ds_k_thinking_mode : buffer
+  %fk, %bk, %lk, %tk = func.call @json_lookup(%request, %zero64, %request_length, %kwargs_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %kwargs_object = scalar.cmpi eq, %tk, %object_type : i64
+  %has_kwargs = scalar.andi %fk, %kwargs_object : i1
+  %ft, %bt, %lt, %tt = func.call @json_lookup(%request, %zero64, %request_length, %effort_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %fe, %be, %le, %te = func.call @ds_kwarg(%request, %has_kwargs, %bk, %lk, %effort_key) : (buffer, i1, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %top_string_type = scalar.cmpi eq, %tt, %string_type : i64
+  %top_string = scalar.andi %ft, %top_string_type : i1
+  %kw_string_type = scalar.cmpi eq, %te, %string_type : i64
+  %kw_string = scalar.andi %fe, %kw_string_type : i1
+  %use_effort = scalar.ori %top_string, %kw_string : i1
+  %effort_begin = scf.select %top_string, %bt, %be : i64
+  %effort_length = scf.select %top_string, %lt, %le : i64
+  %effort = scf.if %use_effort -> (buffer) {
+    %v = func.call @json_key(%request, %effort_begin, %effort_length) : (buffer, i64, i64) -> (buffer)
+    scf.yield %v : buffer
+  } else {
+    scf.yield %empty : buffer
+  }
+  %none = global.load @effort_none : buffer
+  %is_none = func.call @equal(%effort, %none) : (buffer, buffer) -> (i1)
+  %think0 = scf.select %is_none, %false, %true : i1
+  %f1, %b1, %l1, %t1 = func.call @json_lookup(%request, %zero64, %request_length, %thinking_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %think1 = func.call @ds_flag(%f1, %t1, %think0) : (i1, i64, i1) -> (i1)
+  %f2, %b2, %l2, %t2 = func.call @ds_kwarg(%request, %has_kwargs, %bk, %lk, %thinking_key) : (buffer, i1, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %think2 = func.call @ds_flag(%f2, %t2, %think1) : (i1, i64, i1) -> (i1)
+  %f3, %b3, %l3, %t3 = func.call @ds_kwarg(%request, %has_kwargs, %bk, %lk, %flag_key) : (buffer, i1, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %think3 = func.call @ds_flag(%f3, %t3, %think2) : (i1, i64, i1) -> (i1)
+  %f4, %b4, %l4, %t4 = func.call @ds_kwarg(%request, %has_kwargs, %bk, %lk, %mode_key) : (buffer, i1, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %mode_string_type = scalar.cmpi eq, %t4, %string_type : i64
+  %mode_string = scalar.andi %f4, %mode_string_type : i1
+  %mode = scf.if %mode_string -> (buffer) {
+    %v = func.call @json_key(%request, %b4, %l4) : (buffer, i64, i64) -> (buffer)
+    scf.yield %v : buffer
+  } else {
+    scf.yield %empty : buffer
+  }
+  %chat_mode = global.load @ds_mode_chat : buffer
+  %thinking_mode = global.load @ds_mode_thinking : buffer
+  %is_chat = func.call @equal(%mode, %chat_mode) : (buffer, buffer) -> (i1)
+  %is_thinking = func.call @equal(%mode, %thinking_mode) : (buffer, buffer) -> (i1)
+  %think4 = scf.select %is_chat, %false, %think3 : i1
+  %result = scf.select %is_thinking, %true, %think4 : i1
+  func.return %result : i1
+}
+
+// State bits carried through chat_message (opaque to the host):
+//   0-1 previous role (0 none or the first system message, 1 user or tool: the <｜User｜> turn is open,
+//       2 assistant, 3 a later system message)
+//   2   the first message is a system message, rendered by chat_begin (chat_message skips it)
+//   4   thinking on
+//   5   the request declares tools (reasoning stays in every assistant turn)
+//   8+  1 + index of the last user or later system message (0: none)
+func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %false = scalar.constant false : i1
+  %empty = global.load @empty : buffer
+  %request_bytes = buffer.length %request
+  %request_length = index.cast %request_bytes : offset to i64
+  %thinking = func.call @ds_thinking(%request) : (buffer) -> (i1)
+  %messages_key = global.load @messages_key : buffer
+  %fm, %bm, %lm, %tm = func.call @json_lookup(%request, %zero64, %request_length, %messages_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %array_type = scalar.constant 3 : i64
+  %is_array = scalar.cmpi eq, %tm, %array_type : i64
+  %has_messages = scalar.andi %fm, %is_array : i1
+  func.call @check(%has_messages) : (i1)
+  %elements, %etype, %ecount = func.call @members_range(%request, %bm, %lm) : (buffer, i64, i64) -> (buffer, i32, i64)
+  %bounded = scalar.assume %ecount [range(%ecount, 0, 2147483647)] : i64
+  %extent = index.cast %bounded : i64 to index
+  %records = buffer.view %elements[%origin] : buffer -> view<[%extent]x5xi64>
+  %role_key = global.load @role_key : buffer
+  %content_key = global.load @content_key : buffer
+  %system_role = global.load @system : buffer
+  %user_role = global.load @user : buffer
+  %first_system, %last_turn = scf.for %i = [%c0 to %extent step %c1](%fs = %false : i1, %last = %zero64 : i64) -> (i1, i64) {
+    %mb = view.load %records[%i, 2] : view<[%extent]x5xi64> -> i64
+    %ml = view.load %records[%i, 3] : view<[%extent]x5xi64> -> i64
+    %role = func.call @ds_string(%request, %mb, %ml, %role_key) : (buffer, i64, i64, buffer) -> (buffer)
+    %is_system = func.call @equal(%role, %system_role) : (buffer, buffer) -> (i1)
+    %is_user = func.call @equal(%role, %user_role) : (buffer, buffer) -> (i1)
+    %first = index.cmp eq, %i, %c0 : index
+    %later = index.cmp ne, %i, %c0 : index
+    %first_is_system = scalar.andi %first, %is_system : i1
+    %later_system = scalar.andi %later, %is_system : i1
+    %turn = scalar.ori %is_user, %later_system : i1
+    %index = index.cast %i : index to i64
+    %ordinal = scalar.addi %index, %one64 : i64
+    %next_last = scf.select %turn, %ordinal, %last : i64
+    %next_fs = scalar.ori %fs, %first_is_system : i1
+    scf.yield %next_fs, %next_last : i1, i64
+  }
+  %system_text = scf.if %first_system -> (buffer) {
+    %r0 = index.assume %c0 [lt(%c0, %extent)] : index
+    %mb = view.load %records[%r0, 2] : view<[%extent]x5xi64> -> i64
+    %ml = view.load %records[%r0, 3] : view<[%extent]x5xi64> -> i64
+    %fc, %bc, %lc, %tc = func.call @json_lookup(%request, %mb, %ml, %content_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+    %text = func.call @ds_content(%request, %fc, %bc, %lc, %tc) : (buffer, i1, i64, i64, i64) -> (buffer)
+    scf.yield %text : buffer
+  } else {
+    scf.yield %empty : buffer
+  }
+  %tool_fields, %tool_type, %tool_count = func.call @members(%tools) : (buffer) -> (buffer, i32, i64)
+  %has_tools = scalar.cmpi ne, %tool_count, %zero64 : i64
+  %tools_text = scf.if %has_tools -> (buffer) {
+    %value = func.call @tools_body(%tools, %tool_fields, %tool_count) : (buffer, buffer, i64) -> (buffer)
+    scf.yield %value : buffer
+  } else {
+    scf.yield %empty : buffer
+  }
+  %instructions = func.call @reasoning_instructions(%request, %thinking) : (buffer, i1) -> (buffer)
+  %opened = scalar.ori %thinking, %first_system : i1
+  %has_block = scalar.ori %opened, %has_tools : i1
+  %block = scf.if %has_block -> (buffer) {
+    %tag = global.load @ds_system_tag : buffer
+    %value = func.call @join4(%tag, %instructions, %system_text, %tools_text) : (buffer, buffer, buffer, buffer) -> (buffer)
+    scf.yield %value : buffer
+  } else {
+    scf.yield %empty : buffer
+  }
+  %bos = global.load @ds_bos : buffer
+  %rendered = func.call @join(%bos, %block) : (buffer, buffer) -> (buffer)
+  %four64 = scalar.constant 4 : i64
+  %sixteen64 = scalar.constant 16 : i64
+  %thirty_two64 = scalar.constant 32 : i64
+  %system_bit = scf.select %first_system, %four64, %zero64 : i64
+  %thinking_bit = scf.select %thinking, %sixteen64, %zero64 : i64
+  %tools_bit = scf.select %has_tools, %thirty_two64, %zero64 : i64
+  %shift = scalar.constant 8 : i64
+  %turn_bits = scalar.shli %last_turn, %shift : i64
+  %flags_a = scalar.ori %system_bit, %thinking_bit : i64
+  %flags_b = scalar.ori %flags_a, %tools_bit : i64
+  %state = scalar.ori %flags_b, %turn_bits : i64
+  func.return %rendered, %state : buffer, i64
+}
+
+// Renders one message (see the state bits above chat_begin). Host field bits: 1 reasoning_content, 2 tool_calls
+// (assistant only), 4 tool_call_id. %calls holds the concatenated render_tool output of the assistant's calls.
+func.def public @chat_message(%raw: buffer, %role: buffer, %content: buffer, %parts: buffer, %frames: buffer, %reasoning: buffer, %calls: buffer, %state: i64, %ordinal: i64, %fields: i64, %part_count: i64) -> (buffer, i64, buffer, i64) {
+  %c0 = index.constant 0 : offset
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %two64 = scalar.constant 2 : i64
+  %three64 = scalar.constant 3 : i64
+  %four64 = scalar.constant 4 : i64
+  %sixteen64 = scalar.constant 16 : i64
+  %thirty_two64 = scalar.constant 32 : i64
+  %keep_mask = scalar.constant -4 : i64
+  %false = scalar.constant false : i1
+  %empty = global.load @empty : buffer
+  %assistant_role = global.load @assistant : buffer
+  %user_role = global.load @user : buffer
+  %system_role = global.load @system : buffer
+  %tool_role = global.load @tool_role : buffer
+  %assistant = func.call @equal(%role, %assistant_role) : (buffer, buffer) -> (i1)
+  %user = func.call @equal(%role, %user_role) : (buffer, buffer) -> (i1)
+  %system = func.call @equal(%role, %system_role) : (buffer, buffer) -> (i1)
+  %tool = func.call @equal(%role, %tool_role) : (buffer, buffer) -> (i1)
+  %ordinary = scalar.ori %user, %system : i1
+  %speaker = scalar.ori %assistant, %tool : i1
+  %supported = scalar.ori %ordinary, %speaker : i1
+  %assistant_fields = scalar.andi %fields, %three64 : i64
+  %has_assistant_fields = scalar.cmpi ne, %assistant_fields, %zero64 : i64
+  %not_assistant_fields = scalar.cmpi eq, %has_assistant_fields, %false : i1
+  %valid_assistant_fields = scalar.ori %assistant, %not_assistant_fields : i1
+  %valid = scalar.andi %supported, %valid_assistant_fields : i1
+  func.call @check(%valid) : (i1)
+  %has_parts = scalar.cmpi ne, %part_count, %zero64 : i64
+  %text = scf.if %has_parts -> (buffer) {
+    %joined = func.call @ds_parts(%content, %parts, %part_count) : (buffer, buffer, i64) -> (buffer)
+    scf.yield %joined : buffer
+  } else {
+    scf.yield %content : buffer
+  }
+  %prior = scalar.andi %state, %three64 : i64
+  %prior_turn = scalar.cmpi eq, %prior, %one64 : i64
+  %prior_system = scalar.cmpi eq, %prior, %three64 : i64
+  %opens_reply = scalar.ori %prior_turn, %prior_system : i1
+  %first = scalar.cmpi eq, %ordinal, %zero64 : i64
+  %system_bit = scalar.andi %state, %four64 : i64
+  %consumed = scalar.cmpi ne, %system_bit, %zero64 : i64
+  %first_system = scalar.andi %first, %system : i1
+  %skip = scalar.andi %first_system, %consumed : i1
+  %thinking_bit = scalar.andi %state, %sixteen64 : i64
+  %thinking = scalar.cmpi ne, %thinking_bit, %zero64 : i64
+  %tools_bit = scalar.andi %state, %thirty_two64 : i64
+  %keep = scalar.cmpi ne, %tools_bit, %zero64 : i64
+  %shift = scalar.constant 8 : i64
+  %last_turn = scalar.shrui %state, %shift : i64
+  %after_turn = scalar.cmpi sge, %ordinal, %last_turn : i64
+  %in_scope = scalar.ori %keep, %after_turn : i1
+  %show = scalar.andi %thinking, %in_scope : i1
+  %user_turn = scalar.ori %user, %tool : i1
+  %fragment = scf.if %skip -> (buffer) {
+    scf.yield %empty : buffer
+  } else {
+    %rendered = scf.if %user_turn -> (buffer) {
+      %result_open = global.load @ds_result_open : buffer
+      %result_close = global.load @ds_result_close : buffer
+      %wrapped = func.call @join4(%result_open, %text, %result_close, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+      %piece = scf.select %tool, %wrapped, %text : buffer
+      %blank = global.load @ds_blank : buffer
+      %user_tag = global.load @ds_user_tag : buffer
+      %lead = scf.select %prior_turn, %blank, %user_tag : buffer
+      %value = func.call @join(%lead, %piece) : (buffer, buffer) -> (buffer)
+      scf.yield %value : buffer
+    } else {
+      %value = scf.if %assistant -> (buffer) {
+        %assistant_tag = global.load @ds_assistant_tag : buffer
+        %think_open = global.load @ds_think_open : buffer
+        %think_close = global.load @ds_think_close : buffer
+        %token = scf.select %show, %think_open, %think_close : buffer
+        %head = func.call @join(%assistant_tag, %token) : (buffer, buffer) -> (buffer)
+        %transition = scf.select %opens_reply, %head, %empty : buffer
+        %closed = func.call @join(%reasoning, %think_close) : (buffer, buffer) -> (buffer)
+        %thought = scf.select %show, %closed, %empty : buffer
+        %calls_length = buffer.length %calls
+        %has_calls = index.cmp ne, %calls_length, %c0 : offset
+        %calls_block = scf.if %has_calls -> (buffer) {
+          %open = global.load @ds_calls_open : buffer
+          %close = global.load @ds_calls_close : buffer
+          %block = func.call @join4(%open, %calls, %close, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+          scf.yield %block : buffer
+        } else {
+          scf.yield %empty : buffer
+        }
+        %eos = global.load @ds_eos : buffer
+        %body = func.call @join4(%transition, %thought, %text, %calls_block) : (buffer, buffer, buffer, buffer) -> (buffer)
+        %message = func.call @join(%body, %eos) : (buffer, buffer) -> (buffer)
+        scf.yield %message : buffer
+      } else {
+        %system_tag = global.load @ds_system_tag : buffer
+        %message = func.call @join(%system_tag, %text) : (buffer, buffer) -> (buffer)
+        scf.yield %message : buffer
+      }
+      scf.yield %value : buffer
+    }
+    scf.yield %rendered : buffer
+  }
+  %role_assistant = scf.select %assistant, %two64, %three64 : i64
+  %role_value = scf.select %user_turn, %one64, %role_assistant : i64
+  %new_role = scf.select %skip, %prior, %role_value : i64
+  %kept = scalar.andi %state, %keep_mask : i64
+  %next = scalar.ori %kept, %new_role : i64
+  func.return %fragment, %next, %empty, %zero64 : buffer, i64, buffer, i64
+}
+
+// The generation prompt after a user turn or a later system message: <｜Assistant｜> + <think> (output starts in
+// reasoning, state 1) or </think> (content, state 0). Nothing after an assistant turn, as the template.
+func.def public @chat_end(%state: i64) -> (buffer, i64) {
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %three64 = scalar.constant 3 : i64
+  %sixteen64 = scalar.constant 16 : i64
+  %empty = global.load @empty : buffer
+  %prior = scalar.andi %state, %three64 : i64
+  %prior_turn = scalar.cmpi eq, %prior, %one64 : i64
+  %prior_system = scalar.cmpi eq, %prior, %three64 : i64
+  %opens_reply = scalar.ori %prior_turn, %prior_system : i1
+  %thinking_bit = scalar.andi %state, %sixteen64 : i64
+  %thinking = scalar.cmpi ne, %thinking_bit, %zero64 : i64
+  %assistant_tag = global.load @ds_assistant_tag : buffer
+  %think_open = global.load @ds_think_open : buffer
+  %think_close = global.load @ds_think_close : buffer
+  %token = scf.select %thinking, %think_open, %think_close : buffer
+  %head = func.call @join(%assistant_tag, %token) : (buffer, buffer) -> (buffer)
+  %prompt = scf.select %opens_reply, %head, %empty : buffer
+  %reasoning = scalar.andi %opens_reply, %thinking : i1
+  %output_state = scf.select %reasoning, %one64, %zero64 : i64
+  func.return %prompt, %output_state : buffer, i64
+}
+
+// One call: <｜DSML｜ invoke name="NAME">\n + one parameter per argument (joined by \n) + \n</｜DSML｜ invoke>, after a \n
+// when it is not the first call. A string argument prints as is with string="true", any other as the template's
+// tojson (spaced, UTF-8; numbers keep the client's spelling) with string="false". Arguments that are not a JSON object
+// print as one string parameter "arguments" holding the client's text, as encoding.py does.
+func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %zero64 = scalar.constant 0 : i64
+  %empty = global.load @empty : buffer
+  %newline = global.load @newline : buffer
+  %has_prior = scalar.cmpi ne, %ordinal, %zero64 : i64
+  %separator = scf.select %has_prior, %newline, %empty : buffer
+  %param_open = global.load @ds_param_open : buffer
+  %param_flag = global.load @ds_param_flag : buffer
+  %param_value = global.load @ds_param_value : buffer
+  %param_close = global.load @ds_param_close : buffer
+  %json_true = global.load @json_true : buffer
+  %json_false = global.load @json_false : buffer
+  %arguments_length = buffer.length %arguments
+  %start = func.call @skip_space(%arguments, %origin, %arguments_length) : (buffer, offset, offset) -> (offset)
+  %brace = scalar.constant 123 : i32
+  %is_object_text = func.call @byte_is(%arguments, %start, %arguments_length, %brace) : (buffer, offset, offset, i32) -> (i1)
+  %params = scf.if %is_object_text -> (buffer) {
+    %compact_raw = func.call @compact(%arguments) : (buffer) -> (buffer)
+    %compacted = func.call @tool_canonical(%compact_raw) : (buffer) -> (buffer)
+    %members, %type, %count = func.call @members(%compacted) : (buffer) -> (buffer, i32, i64)
+    %bounded_count = scalar.assume %count [range(%count, 0, 33554431)] : i64
+    %extent = index.cast %bounded_count : i64 to index
+    %fields = buffer.view %members[%origin] : buffer -> view<[%extent]x5xi64>
+    %object_value = scalar.constant 2 : i64
+    %array_value = scalar.constant 3 : i64
+    %body = scf.for %i = [%c0 to %extent step %c1](%text = %empty : buffer) -> (buffer) {
+      %key_begin = view.load %fields[%i, 0] : view<[%extent]x5xi64> -> i64
+      %key_length = view.load %fields[%i, 1] : view<[%extent]x5xi64> -> i64
+      %value_begin = view.load %fields[%i, 2] : view<[%extent]x5xi64> -> i64
+      %value_length = view.load %fields[%i, 3] : view<[%extent]x5xi64> -> i64
+      %value_type = view.load %fields[%i, 4] : view<[%extent]x5xi64> -> i64
+      %key = func.call @json_key(%compacted, %key_begin, %key_length) : (buffer, i64, i64) -> (buffer)
+      %is_string = scalar.cmpi eq, %value_type, %zero64 : i64
+      %value = scf.if %is_string -> (buffer) {
+        %decoded = func.call @json_key(%compacted, %value_begin, %value_length) : (buffer, i64, i64) -> (buffer)
+        scf.yield %decoded : buffer
+      } else {
+        %raw = func.call @json_range(%compacted, %value_begin, %value_length) : (buffer, i64, i64) -> (buffer)
+        %is_object_value = scalar.cmpi eq, %value_type, %object_value : i64
+        %is_array_value = scalar.cmpi eq, %value_type, %array_value : i64
+        %nested = scalar.ori %is_object_value, %is_array_value : i1
+        %printed = scf.if %nested -> (buffer) {
+          %spaced = func.call @json_spaced(%raw) : (buffer) -> (buffer)
+          scf.yield %spaced : buffer
+        } else {
+          scf.yield %raw : buffer
+        }
+        scf.yield %printed : buffer
+      }
+      %flag = scf.select %is_string, %json_true, %json_false : buffer
+      %later = index.cmp ne, %i, %c0 : index
+      %gap = scf.select %later, %newline, %empty : buffer
+      %head = func.call @join4(%text, %gap, %param_open, %key) : (buffer, buffer, buffer, buffer) -> (buffer)
+      %tagged = func.call @join4(%head, %param_flag, %flag, %param_value) : (buffer, buffer, buffer, buffer) -> (buffer)
+      %next = func.call @join4(%tagged, %value, %param_close, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+      scf.yield %next : buffer
+    }
+    scf.yield %body : buffer
+  } else {
+    %wrapped_name = global.load @ds_arguments_name : buffer
+    %head = func.call @join4(%param_open, %wrapped_name, %param_flag, %json_true) : (buffer, buffer, buffer, buffer) -> (buffer)
+    %value = func.call @join4(%head, %param_value, %arguments, %param_close) : (buffer, buffer, buffer, buffer) -> (buffer)
+    scf.yield %value : buffer
+  }
+  %invoke_open = global.load @ds_invoke_open : buffer
+  %invoke_head_end = global.load @ds_invoke_head_end : buffer
+  %invoke_close = global.load @ds_invoke_close : buffer
+  %opened = func.call @join4(%separator, %invoke_open, %name, %invoke_head_end) : (buffer, buffer, buffer, buffer) -> (buffer)
+  %result = func.call @join4(%opened, %params, %invoke_close, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+  %length_bytes = buffer.length %result
+  %length = index.cast %length_bytes : offset to i64
+  func.return %result, %length : buffer, i64
+}
+
+// TEXT as JSON string content (no quotes).
+func.def @ds_escape(%text: buffer) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %length = buffer.length %text
+  %capacity = index.add %length, %length : offset
+  %output = buffer.alloca<private> align(1) %capacity : buffer
+  %end = func.call @json_escape(%text, %origin, %length, %output, %origin) : (buffer, offset, offset, buffer, offset) -> (offset)
+  %result = func.call @slice(%output, %origin, %end) : (buffer, offset, offset) -> (buffer)
+  func.return %result : buffer
+}
+
+// The parameters of one invoke body r[begin, end) as JSON object members ("k": "string" or "k": raw JSON), as
+// encoding.py's decode_dsml_to_arguments joins them; false when a parameter is malformed.
+func.def @ds_params(%response: buffer, %begin: offset, %end: offset) -> (buffer, i1) {
+  %true = scalar.constant true : i1
+  %false = scalar.constant false : i1
+  %empty = global.load @empty : buffer
+  %param_open = global.load @ds_param_open : buffer
+  %param_flag = global.load @ds_param_flag : buffer
+  %param_value = global.load @ds_param_value : buffer
+  %param_close = global.load @ds_param_close : buffer
+  %json_true = global.load @json_true : buffer
+  %quote = global.load @ds_quote : buffer
+  %key_end_text = global.load @ds_key_end : buffer
+  %comma = global.load @ds_comma : buffer
+  %open_length = buffer.length %param_open
+  %flag_length = buffer.length %param_flag
+  %value_length = buffer.length %param_value
+  %close_length = buffer.length %param_close
+  %first = func.call @find(%response, %begin, %end, %param_open) : (buffer, offset, offset, buffer) -> (offset)
+  %final_position, %members, %ok = scf.while(%position = %first : offset, %acc = %empty : buffer, %good = %true : i1) -> (offset, buffer, i1) {
+    %inside = index.cmp ult, %position, %end : offset
+    %more = scalar.andi %inside, %good : i1
+    scf.condition %more, %position, %acc, %good : i1, offset, buffer, i1
+  } do(%position: offset, %acc: buffer, %good: i1) {
+    %key_begin = index.add %position, %open_length : offset
+    %key_end = func.call @find(%response, %key_begin, %end, %param_flag) : (buffer, offset, offset, buffer) -> (offset)
+    %has_key = index.cmp ult, %key_end, %end : offset
+    %after_key = index.add %key_end, %flag_length : offset
+    %flag_begin = scf.select %has_key, %after_key, %end : offset
+    %flag_end = func.call @find(%response, %flag_begin, %end, %param_value) : (buffer, offset, offset, buffer) -> (offset)
+    %has_flag = index.cmp ult, %flag_end, %end : offset
+    %after_flag = index.add %flag_end, %value_length : offset
+    %value_begin = scf.select %has_flag, %after_flag, %end : offset
+    %value_end = func.call @find(%response, %value_begin, %end, %param_close) : (buffer, offset, offset, buffer) -> (offset)
+    %has_value = index.cmp ult, %value_end, %end : offset
+    %key_flag = scalar.andi %has_key, %has_flag : i1
+    %complete = scalar.andi %key_flag, %has_value : i1
+    %next_acc, %next_position = scf.if %complete -> (buffer, offset) {
+      %key = func.call @slice(%response, %key_begin, %key_end) : (buffer, offset, offset) -> (buffer)
+      %flag = func.call @slice(%response, %flag_begin, %flag_end) : (buffer, offset, offset) -> (buffer)
+      %value = func.call @slice(%response, %value_begin, %value_end) : (buffer, offset, offset) -> (buffer)
+      %is_string = func.call @equal(%flag, %json_true) : (buffer, buffer) -> (i1)
+      %escaped_value = func.call @ds_escape(%value) : (buffer) -> (buffer)
+      %quoted_value = func.call @join4(%quote, %escaped_value, %quote, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+      %printed_value = scf.select %is_string, %quoted_value, %value : buffer
+      %escaped_key = func.call @ds_escape(%key) : (buffer) -> (buffer)
+      %acc_length = buffer.length %acc
+      %c0 = index.constant 0 : offset
+      %later = index.cmp ne, %acc_length, %c0 : offset
+      %gap = scf.select %later, %comma, %empty : buffer
+      %head = func.call @join4(%acc, %gap, %quote, %escaped_key) : (buffer, buffer, buffer, buffer) -> (buffer)
+      %member = func.call @join4(%head, %key_end_text, %printed_value, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+      %after_value = index.add %value_end, %close_length : offset
+      %following = func.call @find(%response, %after_value, %end, %param_open) : (buffer, offset, offset, buffer) -> (offset)
+      scf.yield %member, %following : buffer, offset
+    } else {
+      scf.yield %acc, %end : buffer, offset
+    }
+    scf.yield %next_position, %next_acc, %complete : offset, buffer, i1
+  }
+  func.return %members, %ok : buffer, i1
+}
+
+// The generated calls (each complete <｜DSML｜ invoke name="N">...</｜DSML｜ invoke>) as hermes text for @hermes_calls.
+// An invoke without its end tag (cut off by max_tokens) or with a malformed parameter is dropped.
+func.def @ds_calls_text(%response: buffer) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %false = scalar.constant false : i1
+  %empty = global.load @empty : buffer
+  %length = buffer.length %response
+  %invoke_open = global.load @ds_invoke_open : buffer
+  %name_end_text = global.load @ds_param_value : buffer
+  %invoke_end_text = global.load @ds_invoke_end : buffer
+  %open_length = buffer.length %invoke_open
+  %name_end_length = buffer.length %name_end_text
+  %invoke_end_length = buffer.length %invoke_end_text
+  %hermes_open = global.load @hermes_open : buffer
+  %hermes_middle = global.load @hermes_middle : buffer
+  %hermes_close = global.load @hermes_close : buffer
+  %brace_open = global.load @ds_brace_open : buffer
+  %brace_close = global.load @ds_brace_close : buffer
+  %first = func.call @find(%response, %origin, %length, %invoke_open) : (buffer, offset, offset, buffer) -> (offset)
+  %final_position, %text = scf.while(%position = %first : offset, %acc = %empty : buffer) -> (offset, buffer) {
+    %more = index.cmp ult, %position, %length : offset
+    scf.condition %more, %position, %acc : i1, offset, buffer
+  } do(%position: offset, %acc: buffer) {
+    %name_begin = index.add %position, %open_length : offset
+    %name_end = func.call @find(%response, %name_begin, %length, %name_end_text) : (buffer, offset, offset, buffer) -> (offset)
+    %has_name = index.cmp ult, %name_end, %length : offset
+    %after_name = index.add %name_end, %name_end_length : offset
+    %body_begin = scf.select %has_name, %after_name, %length : offset
+    %body_end = func.call @find(%response, %body_begin, %length, %invoke_end_text) : (buffer, offset, offset, buffer) -> (offset)
+    %has_end = index.cmp ult, %body_end, %length : offset
+    %complete = scalar.andi %has_name, %has_end : i1
+    %next_acc, %next_position = scf.if %complete -> (buffer, offset) {
+      %members, %ok = func.call @ds_params(%response, %body_begin, %body_end) : (buffer, offset, offset) -> (buffer, i1)
+      %kept = scf.if %ok -> (buffer) {
+        %name = func.call @slice(%response, %name_begin, %name_end) : (buffer, offset, offset) -> (buffer)
+        %escaped_name = func.call @ds_escape(%name) : (buffer) -> (buffer)
+        %head = func.call @join4(%acc, %hermes_open, %escaped_name, %hermes_middle) : (buffer, buffer, buffer, buffer) -> (buffer)
+        %object = func.call @join4(%brace_open, %members, %brace_close, %hermes_close) : (buffer, buffer, buffer, buffer) -> (buffer)
+        %value = func.call @join(%head, %object) : (buffer, buffer) -> (buffer)
+        scf.yield %value : buffer
+      } else {
+        scf.yield %acc : buffer
+      }
+      %after_end = index.add %body_end, %invoke_end_length : offset
+      %following = func.call @find(%response, %after_end, %length, %invoke_open) : (buffer, offset, offset, buffer) -> (offset)
+      scf.yield %kept, %following : buffer, offset
+    } else {
+      scf.yield %acc, %length : buffer, offset
+    }
+    scf.yield %next_position, %next_acc : offset, buffer
+  }
+  func.return %text : buffer
+}
+
+func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i64) -> (buffer) {
+  %c0 = index.constant 0 : offset
+  %zero64 = scalar.constant 0 : i64
+  %none = global.load @no_tools : buffer
+  %length = buffer.length %response
+  %has_text = index.cmp ne, %length, %c0 : offset
+  %schema_fields, %schema_type, %schema_count = func.call @members(%schemas) : (buffer) -> (buffer, i32, i64)
+  %has_tools = scalar.cmpi ne, %schema_count, %zero64 : i64
+  %parse = scalar.andi %has_text, %has_tools : i1
+  %records = scf.if %parse -> (buffer) {
+    %text = func.call @ds_calls_text(%response) : (buffer) -> (buffer)
+    %text_length = buffer.length %text
+    %has_call = index.cmp ne, %text_length, %c0 : offset
+    %parsed = scf.if %has_call -> (buffer) {
+      %value = func.call @hermes_calls(%text) : (buffer) -> (buffer)
+      scf.yield %value : buffer
+    } else {
+      scf.yield %none : buffer
+    }
+    scf.yield %parsed : buffer
+  } else {
+    scf.yield %none : buffer
+  }
+  func.return %records : buffer
+}
+
+// Output states: 0 content, 1 reasoning. </think> is consumed (kind 0, only once complete) and switches to content;
+// content stops before \n\n<｜DSML｜ calls> (@content_until: the separator is consumed, the rest is parse_tools'
+// suffix). Kinds: 0 consumed, 1 content, 2 reasoning. Neither channel is trimmed (encoding.py keeps both verbatim).
+func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %phase: i32) -> (i64, i64, i64, i64) {
+  %c0_i64 = scalar.constant 0 : i64
+  %c1_i64 = scalar.constant 1 : i64
+  %c2_i64 = scalar.constant 2 : i64
+  %length_offset = buffer.length %response
+  %length = index.cast %length_offset : offset to i64
+  %reasoning = scalar.cmpi eq, %state, %c1_i64 : i64
+  %kind, %end, %next = scf.if %reasoning -> (i64, i64, i64) {
+    %marker = global.load @ds_think_close : buffer
+    %stop = func.call @text_until(%response, %marker, %previous, %phase) : (buffer, buffer, i64, i32) -> (i64)
+    %at_marker = scalar.cmpi eq, %stop, %previous : i64
+    %remaining = scalar.subi %length, %stop : i64
+    %marker_length_offset = buffer.length %marker
+    %marker_length = index.cast %marker_length_offset : offset to i64
+    %complete = scalar.cmpi uge, %remaining, %marker_length : i64
+    %consume = scalar.andi %at_marker, %complete : i1
+    %after = scalar.addi %stop, %marker_length : i64
+    %k = scf.select %consume, %c0_i64, %c2_i64 : i64
+    %e = scf.select %consume, %after, %stop : i64
+    %n = scf.select %consume, %c0_i64, %state : i64
+    scf.yield %k, %e, %n : i64, i64, i64
+  } else {
+    %emit, %skip = func.call @content_until(%response, %previous, %phase) : (buffer, i64, i32) -> (i64, i64)
+    %held = scalar.cmpi eq, %emit, %previous : i64
+    %skips = scalar.cmpi ne, %skip, %emit : i64
+    %consume = scalar.andi %held, %skips : i1
+    %k = scf.select %consume, %c0_i64, %c1_i64 : i64
+    %e = scf.select %consume, %skip, %emit : i64
+    scf.yield %k, %e, %state : i64, i64, i64
+  }
+  func.return %kind, %previous, %end, %next : i64, i64, i64, i64
+}
+
+// Canonical history of this turn, as chat_message renders it: prompt + [reasoning + </think>] + content +
+// [\n\n<｜DSML｜ calls>\n + calls + \n</｜DSML｜ calls>] + <｜end▁of▁sentence｜>. Reusable when the turn left the
+// reasoning block and the generated part is byte-identical to the response.
+func.def public @complete_text(%prompt: buffer, %response: buffer, %raw_content: buffer, %reasoning: buffer, %tools: buffer, %initial_state: i64, %final_state: i64) -> (buffer, i32) {
+  %c0 = index.constant 0 : offset
+  %c1_i64 = scalar.constant 1 : i64
+  %empty = global.load @empty : buffer
+  %thinking = scalar.cmpi eq, %initial_state, %c1_i64 : i64
+  %think_close = global.load @ds_think_close : buffer
+  %closed_thought = func.call @join(%reasoning, %think_close) : (buffer, buffer) -> (buffer)
+  %thought = scf.select %thinking, %closed_thought, %empty : buffer
+  %tools_length = buffer.length %tools
+  %has_calls = index.cmp ne, %tools_length, %c0 : offset
+  %calls_block = scf.if %has_calls -> (buffer) {
+    %open = global.load @ds_calls_open : buffer
+    %close = global.load @ds_calls_close : buffer
+    %block = func.call @join4(%open, %tools, %close, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+    scf.yield %block : buffer
+  } else {
+    scf.yield %empty : buffer
+  }
+  %answer = func.call @join4(%thought, %raw_content, %calls_block, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+  %eos = global.load @ds_eos : buffer
+  %turn = func.call @join(%prompt, %answer) : (buffer, buffer) -> (buffer)
+  %result = func.call @join(%turn, %eos) : (buffer, buffer) -> (buffer)
+  %closed = scalar.cmpi ne, %final_state, %c1_i64 : i64
+  %identical = func.call @equal(%answer, %response) : (buffer, buffer) -> (i1)
+  %compatible = scalar.andi %closed, %identical : i1
+  %reusable = scalar.extui %compatible : i1 to i32
+  func.return %result, %reusable : buffer, i32
+}
