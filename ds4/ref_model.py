@@ -343,6 +343,7 @@ class Model:
             y = self.moe(i, rms(self.hc_pre(h, ap), w.get(f"layers.{i}.ffn_norm.weight")))
             h = self.hc_post(y, h, fpo, fcomb)
             pre = fp
+            w.files.clear()
             torch.cuda.empty_cache()
             if trace is not None:
                 trace.append(h.clone())

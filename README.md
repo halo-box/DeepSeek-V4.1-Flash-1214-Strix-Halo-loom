@@ -52,15 +52,15 @@ to 14K. Prompts under 2K run at about 1,000.
 
 ## Accuracy
 
-> **In progress.** The full comparison (six prompts, up to 3,700 tokens) is still running; this table will be completed.
-
 Greedy replies judged by a reference model that reads each reply back: `ds4/ref_model.py`, our PyTorch forward over the same quant, which follows DeepSeek's
 inference code including its cache compression. How often is the served token also the reference's first choice?
 
-| | First choices, 2 of 6 prompts so far |
+| Six prompts of 14 to 3,688 tokens | First choices |
 | --- | ---: |
-| This recipe, drafting on | 272 of 276 (98.6%) |
-| This recipe, drafting off | 270 of 277 (97.5%) |
+| This recipe, drafting on | 928 of 956 (97.1%) |
+| This recipe, drafting off | 937 of 957 (97.9%) |
+
+The two long prompts score lowest: 151 of 160 with drafting on both, 156 (971 tokens) and 155 (3,688 tokens) of 160 without. Longer prompts are not judged.
 
 This checks that the kernels compute the model correctly, not how good the model is: for quality benchmarks of the quant, see its author's README. We have
 not run those here. Tool: `ds4/judge_replies.py`.
