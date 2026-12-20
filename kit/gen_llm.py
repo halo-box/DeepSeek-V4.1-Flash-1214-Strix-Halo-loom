@@ -1780,7 +1780,7 @@ def stop_restore():
 
 
 STOP_RESTORE = stop_restore()
-VISION = CFG.get("vision")    # image input: epochs with media carry 8-word input records (token, feature byte offset, ...)
+VISION = CFG.get("vision") if CFG.get("arch") != "ds4" else None    # image input: epochs with media carry 8-word input records (token, feature byte offset, ...); ds4: gen_ds4.VISION
 def ids_prelude(ind="  "):
     """Defines %ids_flat / %id_stride: token i is %ids_flat[i * stride]; with media (metadata word 2 set by
     control.loom's encode_epoch) the input is the host's packet of 8-word records followed by feature rows."""

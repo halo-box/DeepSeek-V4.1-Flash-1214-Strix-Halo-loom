@@ -30,10 +30,14 @@ The standard call formats cannot express this template. It needs a custom contro
 - Mutation tests: 6 behavior-changing edits to the .loom are each caught. A 7th edit was semantically equivalent.
 - Not verified: a real loom-serve run on the GPU. The interpreter models the runtime from its documented contracts, not from the shipped binary.
 
+- Images (a build with `cfg["vision"]`; `kit/vision/deepseek.py` patches the chat program): a part is one piece of the turn, joined by blank lines,
+  and becomes the official span of `<｜deepseek_image｜>` ids. `verify_images.py KIT`: 16 of 16 prompts with no, one and two images (also in a tool
+  result and over two turns), thinking on and off, equal encoding.py + image_processor.py token for token, span positions included.
+
 ## Known deviations / open issues
 
 1. Tool results are rendered in message order. encoding.py reorders them by tool_call_id.
-2. These are not supported: the latest_reminder role, task tokens, response_format, images (`<｜deepseek_image｜>`), and numeric `reasoning_effort` (1-100). loom-serve efforts are names.
+2. These are not supported: the latest_reminder role, task tokens, response_format, images in the first system message, and numeric `reasoning_effort` (1-100). loom-serve efforts are names.
 3. `xhigh` maps to 75, as the Jinja effort_map does. encoding.py itself accepts only low/high/max. If DeepSeek's API maps xhigh to 100, change `reasoning_instructions.xhigh`.
 4. With tools and no system message, the system block is `<｜System｜>` + effort + `\n\n## Tools...`. This follows the Jinja template, which inserts an empty system message. encoding.py's own load_cases instead attaches tools to messages[0], whatever its role. This was not checked against DeepSeek's serving stack.
 5. Client call arguments that are not a JSON object print as one string parameter `arguments`, as encoding.py does. Double-encoded JSON strings are not unwrapped. Number spellings keep the client's form (1e5 stays 1e5).

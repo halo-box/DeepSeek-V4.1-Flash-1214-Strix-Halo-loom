@@ -1052,7 +1052,11 @@ for name in ("prepare", "control", "storage", "service"):
             text += "\n" + open(os.path.join(HERE, "templates", "control_channels.loom"), encoding="utf-8").read()
         text += "\n" + chat_variants(kit_chat)
         text = re.sub(r"@@HEX_CHAT:(\w+)@@", lambda m: hx(chat.get(m.group(1), "")), text)
-    if name == "control" and cfg.get("vision"):   # image input (vision/README.md)
+    if name == "control" and cfg.get("vision") and cfg.get("arch") == "ds4":   # its own tower, chat format and epoch packet (vision/deepseek.py)
+        sys.path.insert(0, os.path.join(HERE, "vision"))
+        import deepseek
+        text = deepseek.patch_control(text)
+    elif name == "control" and cfg.get("vision"):   # image input (vision/README.md)
         sys.path.insert(0, os.path.join(HERE, "vision"))
         import build_vision, encoder as vision_encoder
         vision_cfg = vision_encoder.config_st(cfg["vision"]) if cfg["vision"].get("source") == "safetensors" else vision_encoder.config(cfg["vision"]["mmproj"])
@@ -1075,7 +1079,7 @@ _policy = os.path.join(gen, "weights.loom")
 open(os.path.join(pkg, "weights.loom"), "w", encoding="utf-8", newline="\n").write(
     open(_policy if os.path.exists(_policy) else os.path.join(HERE, "templates", "weights.loom"), encoding="utf-8").read())
 VISION_POLICY = []
-if (cfg.get("vision") or {}).get("source") == "safetensors":   # the tower's bf16 biases / norms / positions are converted to f32 at load (vision/st_source.py)
+if (cfg.get("vision") or {}).get("source") == "safetensors" and cfg.get("arch") != "ds4":   # the tower's bf16 biases / norms / positions are converted to f32 at load (vision/st_source.py)
     sys.path.insert(0, os.path.join(HERE, "vision"))
     import st_source
     sys.path.insert(0, os.path.join(HERE, "draft"))
@@ -1191,7 +1195,9 @@ if DRAFT:
     ex = card["presets"]["chat"]["execution"]
     card["presets"]["chat"]["execution"] = build_draft.card_execution(ex, DRAFT)
     card = build_draft.card_drafter(card, pkg, DRAFT)
-if cfg.get("vision"):
+if cfg.get("vision") and cfg.get("arch") == "ds4":
+    card = deepseek.write(pkg, card, cfg["vision"])
+elif cfg.get("vision"):
     if SAFETENSORS and cfg["vision"].get("source") == "safetensors":   # the tower is read from the checkpoint's own files
         cfg["vision"] = dict(cfg["vision"], parameter_files=[os.path.basename(p) for p in GGUF_PARTS])
     card = build_vision.write_component(pkg, card, cfg["vision"], vision_cfg)

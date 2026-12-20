@@ -30,6 +30,23 @@ def max_tokens(F):
     return min(F["tokens"][1], cap) if cap else F["tokens"][1]
 
 
+# @prepare_input of a package with image input: prompts without images take the text form as it is
+PREPARE_INPUT = '''
+func.def public @prepare_input(%text: buffer, %markers: buffer, %marker_count: i64, %format: i32, %boundary: i32, %capacity: i64) -> (buffer, i64, buffer) {
+  %zero = scalar.constant 0 : i64
+  %plain = scalar.cmpi eq, %marker_count, %zero : i64
+  %tokens, %count, %spans = scf.if %plain -> (buffer, i64, buffer) {
+    %t, %n, %s = func.call @plain_prepare_input(%text, %markers, %marker_count, %format, %boundary, %capacity) : (buffer, buffer, i64, i32, i32, i64) -> (buffer, i64, buffer)
+    scf.yield %t, %n, %s : buffer, i64, buffer
+  } else {
+    %t, %n, %s = func.call @vision_prepare_input(%text, %markers, %marker_count, %capacity) : (buffer, buffer, i64, i64) -> (buffer, i64, buffer)
+    scf.yield %t, %n, %s : buffer, i64, buffer
+  }
+  func.return %tokens, %count, %spans : buffer, i64, buffer
+}
+'''
+
+
 def patch_control(text, custom_chat, vcfg, vc):
     """vc: encoder config (encoder.config). Returns the patched control program."""
     fam = vc["family"]
@@ -68,20 +85,7 @@ def patch_control(text, custom_chat, vcfg, vc):
   func.return %fragment, %next, %vision_plan, %vision_count : buffer, i64, buffer, i64''')
     # 2. prepare_input with markers
     text = _sub(text, "func.def public @prepare_input(", "func.def @plain_prepare_input(")
-    text += '''
-func.def public @prepare_input(%text: buffer, %markers: buffer, %marker_count: i64, %format: i32, %boundary: i32, %capacity: i64) -> (buffer, i64, buffer) {
-  %zero = scalar.constant 0 : i64
-  %plain = scalar.cmpi eq, %marker_count, %zero : i64
-  %tokens, %count, %spans = scf.if %plain -> (buffer, i64, buffer) {
-    %t, %n, %s = func.call @plain_prepare_input(%text, %markers, %marker_count, %format, %boundary, %capacity) : (buffer, buffer, i64, i32, i32, i64) -> (buffer, i64, buffer)
-    scf.yield %t, %n, %s : buffer, i64, buffer
-  } else {
-    %t, %n, %s = func.call @vision_prepare_input(%text, %markers, %marker_count, %capacity) : (buffer, buffer, i64, i64) -> (buffer, i64, buffer)
-    scf.yield %t, %n, %s : buffer, i64, buffer
-  }
-  func.return %tokens, %count, %spans : buffer, i64, buffer
-}
-'''
+    text += PREPARE_INPUT
     # 3. epochs with media: metadata word 2 = 1 (the device reads 8-word input records)
     text = _sub(text, '''  view.store %c0, %header[2] : i32, view<4xi32>
   view.store %c0, %header[3] : i32, view<4xi32>

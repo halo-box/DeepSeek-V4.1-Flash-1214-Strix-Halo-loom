@@ -27,13 +27,14 @@ PREFILL="${PREFILL:-4096}"                                    # prompt tokens a 
 DRAFT_DEPTH="${DRAFT_DEPTH:-7}"                               # 0 turns speculative decoding off
 ROWS="${ROWS:-4}"
 MAX_TOKENS="${MAX_TOKENS:-4096}"
+VISION="${VISION:-}"                                          # image input: empty = on when the quant has vision.safetensors, 0 = off, 1 = required
 SERVED_NAME="${SERVED_NAME:-DeepSeek-V4.1-Flash-1214}"
 
 # ---------------------------------------------------------------- serving
 HOST="${HOST:-127.0.0.1}"                                     # loom-serve has no API key: keep it on loopback or behind a proxy
 PORT="${PORT:-8888}"
 MEMORY_BYTES="${MEMORY_BYTES:-121000000000}"                  # do not raise on a 128 GB machine: 124 GB made the kernel kill processes
-MIN_FREE_GIB="${MIN_FREE_GIB:-117}"                           # MemAvailable start.sh wants before it loads the model
+MIN_FREE_GIB="${MIN_FREE_GIB:-117}"                           # usable memory (MemAvailable - CmaFree) start.sh wants before it loads
 WORKERS="${WORKERS:-8}"
 LOG_DIR="${LOG_DIR:-$RECIPE/logs}"
 RUN_DIR="${RUN_DIR:-$RECIPE/run}"

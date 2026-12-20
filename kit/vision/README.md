@@ -12,6 +12,7 @@ projector families and **how to add one**: the loom-kb vision node (`kb.py route
 | `gen_chat_vision.py` | control-program code: size rule per family, image markers in chat content, marker-aware `prepare_input` |
 | `build_vision.py` | patches the control/storage programs, writes the component files and the card entries; M-RoPE control code |
 | `st_source.py`, `st_load.py` | image tower of a safetensors checkpoint: the `cfg["vision"]` block from the header + config.json (stdlib; `inspect_safetensors.py` calls it; `encoder.config_st`), and the tensors in `ref_vit.py` form (tests) |
+| `deepseek.py` | DeepSeek-V4.1's tower (arch "ds4"), outside the families of `encoder.py`: kernels, component programs, chat and epoch patches; `tests/test_deepseek.py` |
 | `preprocess.py`, `ref_vit.py` | llama.cpp's preprocessing and NumPy reference encoders (development and tests; never a golden) |
 | `trace_compare.py` | `ref_vit.py` vs a `llama-mtmd-debug` trace, tensor by tensor |
 | `tests/run_tests.sh`, `test_encoder.py` | kernel tests vs NumPy; the whole encoder on real weights vs `ref_vit.py` |

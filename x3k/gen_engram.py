@@ -101,8 +101,11 @@ def _slot(which):
     return s
 
 
-def _cid(k, ind="    "):
-    """%c{k} (i64): compressed id of position pos - k; from this epoch's tokens, else the slot history, else pad."""
+def _cid(k, ind="    ", vl=False):
+    """%c{k} (i64): compressed id of position pos - k; from this epoch's tokens, else the slot history, else pad. vl (after _cid(k - 1)): an
+    image row (id < 0) and every position before it count as pad, and a history that holds pads from there on says the same later."""
+    image = f"\n  %image{k} = scalar.cmpi slt, %id{k}, %i0 : i32 %im1_{k} = scalar.constant -1 : i32 %mt{k} = scf.select %image{k}, %im1_{k}, %m{k} : i32" if vl else ""
+    past = f"\n%here{k} = scalar.cmpi slt, %cf{k}, %i0 : i32 %dead{k} = scalar.ori %here{k}, {f'%dead{k - 1}' if k else f'%here{k}'} : i1 %cl{k} = scf.select %dead{k}, %ipad, %cf{k} : i32" if vl else ""
     body = f"""%pk{k}_ok = index.cmp uge, %pos, %ck{k} : index
 %pk{k}_s = index.sub %pos, %ck{k} : index %pk{k} = scf.select %pk{k}_ok, %pk{k}_s, %c0 : index
 %inch{k}a = index.cmp uge, %pk{k}, %s0 : index %inch{k} = scalar.andi %inch{k}a, %pk{k}_ok : i1
@@ -113,8 +116,8 @@ def _cid(k, ind="    "):
   %id{k} = view.load %tv[%tk{k}] : view<[%t]xi32> -> i32
   %idc{k} = scalar.maxsi %id{k}, %i0 : i32
   %idr{k} = index.cast %idc{k} : i32 to index %idb{k} = index.assume %idr{k} [range(%idr{k}, 0, 129279)] : index
-  %m{k} = view.load %mv[%idb{k}] : view<129280xi32> -> i32
-  scf.yield %m{k} : i32
+  %m{k} = view.load %mv[%idb{k}] : view<129280xi32> -> i32{image}
+  scf.yield %m{"t" if vl else ""}{k} : i32
 }} else {{
   %hd{k} = index.sub %s0, %pk{k} : index %hdm{k} = index.sub %hd{k}, %c1 : index %hiu{k} = index.min %hdm{k}, %c2 : index %hi{k}m = index.max %hiu{k}, %c0 : index %hi{k} = index.assume %hi{k}m [range(%hi{k}m, 0, 2)] : index
   %hv{k} = view.load %histv[%hi{k}] : view<4xi32> -> i32
@@ -123,13 +126,13 @@ def _cid(k, ind="    "):
   %hs{k} = scf.select %hok{k}, %hv{k}, %ipad : i32
   scf.yield %hs{k} : i32
 }}
-%cf{k} = scf.select %pk{k}_ok, %cv{k}, %ipad : i32
-%cid{k} = scalar.extsi %cf{k} : i32 to i64"""
+%cf{k} = scf.select %pk{k}_ok, %cv{k}, %ipad : i32{past}
+%cid{k} = scalar.extsi {f"%cl{k}" if vl else f"%cf{k}"} : i32 to i64"""
     return "".join(ind + ln + "\n" for ln in body.split("\n"))
 
 
-def req(ahead=False):
-    """`ahead`: @ds4_engram_ahead. Same file rows, but 8 bytes of each, side by side: the read only brings the page into the cache. The weight
+def req(ahead=False, vl=False):
+    """vl: image rows (id < 0) read nothing. `ahead`: @ds4_engram_ahead. Same file rows, but 8 bytes of each, side by side: the read only brings the page into the cache. The weight
     records keep the offset row * 256; the caller's file window is shifted so that the 8 bytes straddle the page boundary a row can hold."""
     name, row = ("ds4_engram_ahead", AHEAD_ROW) if ahead else ("ds4_engram_req", ROW)
     place = (lambda li, r: (li * NREC + r) * SROW) if ahead else (lambda li, r: li * LROW + (NCOL * WROW + r // 2 * SROW if r % 2 else r // 2 * WROW))
@@ -203,11 +206,11 @@ kernel.def target(@x3_w32) export("{name}") @{name}(%t: index) {{
       view.store %n64, %cv0[%c0] : i64, view<1xi64>
       view.store %n64, %cv1[%c0] : i64, view<1xi64>
     }}
-{"".join("    " + ln + chr(10) for ln in SPAN_SCAN.strip(chr(10)).split(chr(10)))}    scf.if %live {{
+{"".join("    " + ln + chr(10) for ln in SPAN_SCAN.strip(chr(10)).split(chr(10)))}{"    %own = view.load %tv[%tok] : view<[%t]xi32> -> i32 %text = scalar.cmpi sge, %own, %i0 : i32 %reads = scalar.andi %live, %text : i1" + chr(10) if vl else ""}    scf.if {"%reads" if vl else "%live"} {{
 {_slot("read")}      %s0_r = index.cast %st32 : i32 to index %s0 = index.assume %s0_r [range(%s0_r, 0, 1048575)] : index
       %f0_r = index.cast %fi32 : i32 to index %f0 = index.assume %f0_r [range(%f0_r, 0, 8191)] : index
       %dt = index.sub %tok, %f0 : index %pos = index.add %s0, %dt : index
-{_cid(0, "      ")}{_cid(1, "      ")}{_cid(2, "      ")}{_cid(3, "      ")}      %tok64 = index.cast %tok : index to i64 %sbase = scalar.muli %tok64, %crow : i64
+{"".join(_cid(k, "      ", vl) for k in range(4))}      %tok64 = index.cast %tok : index to i64 %sbase = scalar.muli %tok64, %crow : i64
 {body}    }} else {{
 {zero_recs}    }}
   }}
@@ -216,7 +219,7 @@ kernel.def target(@x3_w32) export("{name}") @{name}(%t: index) {{
 """
 
 
-def hist():
+def hist(vl=False):
     """One wave per span: the compressed ids of the span's last 3 positions (falling back to the old history for positions
     before the span) into the writer slot's history; runs after the fork copy and the request stage. Speculative spans
     (flags bit 4) are skipped: a drafted verify program re-runs this kernel on its %replay packet (accepted lengths)."""
@@ -259,7 +262,7 @@ kernel.def target(@x3_w32) export("ds4_engram_hist") @ds4_engram_hist(%spans: in
     %f0_r = index.cast %fi32 : i32 to index %f0 = index.assume %f0_r [range(%f0_r, 0, 8191)] : index
     %ln_r = index.cast %ln32 : i32 to index
     %end = index.add %s0, %ln_r : index %pos = index.sub %end, %c1 : index
-{_cid(0, "    ")}{_cid(1, "    ")}{_cid(2, "    ")}    %n0 = scalar.trunci %cid0 : i64 to i32 %n1 = scalar.trunci %cid1 : i64 to i32 %n2 = scalar.trunci %cid2 : i64 to i32
+{"".join(_cid(k, "    ", vl) for k in range(3))}    %n0 = scalar.trunci %cid0 : i64 to i32 %n1 = scalar.trunci %cid1 : i64 to i32 %n2 = scalar.trunci %cid2 : i64 to i32
     view.store %n0, %histv[%c0] : i32, view<4xi32>
     view.store %n1, %histv[%c1] : i32, view<4xi32>
     view.store %n2, %histv[%c2] : i32, view<4xi32>
@@ -396,5 +399,5 @@ kernel.def target(@x3_w32) export("ds4_engram_gate") @ds4_engram_gate(%t: index)
 """
 
 
-def library():
-    return req() + hist() + emb() + gate()
+def library(vl=False):
+    return req(vl=vl) + hist(vl) + emb() + gate()

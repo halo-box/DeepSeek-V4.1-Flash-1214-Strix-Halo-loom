@@ -103,12 +103,13 @@ kernel.def target(@x3_w32) export("x3ms_group") @x3ms_group(%t: index) {{
 """
 
 
-def _rows(stage, splits, m, rates):
-    """The tile loops of an item on m rows, a region of gmv."""
+def _rows(stage, splits, m, rates, member=None, store=None, j=JMAX, quads=True):
+    """The tile loops of an item on m rows, a region of gmv. member(q), store(q): other sources of row q (%jrow, %pl) and places of its two
+    columns (%y0, %y1) than the item's pairs and the split partials (gen_moeq.small)."""
     n, k = (I, H) if stage == "gu" else (H, I)
     tk, tn = k // 16, n // 16
     gu = stage == "gu"
-    loops = [(r, g3._loop(r, tk, tn, JMAX, m, "      ", f16x=True, quads=True)) for r in rates]
+    loops = [(r, g3._loop(r, tk, tn, j, m, "      ", f16x=True, quads=quads)) for r in rates]
     tys = ", ".join(["vector<4xf32>"] * (2 * m))
 
     def names(r):
@@ -126,7 +127,7 @@ def _rows(stage, splits, m, rates):
 
     ch, outs = chain(0, "    ")
     job = "%pb{q}x = index.mul %pb{q}, %c2 : index %jr{q} = index.add %pb{q}x, %wsel : index" if gu else "%jr{q} = index.add %pb{q}, %c0 : index"
-    mem = "".join(f"""    %cm{q} = index.constant {q + 2} : index %p32_{q} = view.load %iv[%item, %cm{q}] : view<[%n]x{STRIDE}xi32> -> i32
+    mem = "".join(member(q) for q in range(m)) if member else "".join(f"""    %cm{q} = index.constant {q + 2} : index %p32_{q} = view.load %iv[%item, %cm{q}] : view<[%n]x{STRIDE}xi32> -> i32
     %pl{q} = scalar.cmpi sge, %p32_{q}, %i0 : i32 %pq{q} = scalar.maxsi %p32_{q}, %i0 : i32 %pi{q} = index.cast %pq{q} : i32 to index
     %pb{q} = index.assume %pi{q} [range(%pi{q}, 0, {TMAX * S1 - 1}), lt(%pi{q}, %P)] : index
     {job.format(q=q)}
@@ -134,11 +135,13 @@ def _rows(stage, splits, m, rates):
     %xo{q} = index.scale %jrow{q}, %rowbytes : index, offset -> offset
 """ for q in range(m))
     sx_ty = ", ".join(["f32"] * m)
-    sx = "".join(f"""      %sxh{q} = vector.load %xv[%jrow{q}, %sk, %c0] : view<{JMAX}x{tk}x16xf16> -> vector<16xf16>
+    sx = "".join(f"""      %sxh{q} = vector.load %xv[%jrow{q}, %sk, %c0] : view<{j}x{tk}x16xf16> -> vector<16xf16>
       %sxf{q} = vector.extf %sxh{q} : vector<16xf16> to vector<16xf32>
       %sxs{q} = vector.reduce<addf> %sxf{q}, %zf1 : vector<16xf32>, f32
       %sna{q} = scalar.addf %sa{q}, %sxs{q} : f32
 """ for q in range(m))
+    def pairs(q):
+        return "".join(f"      view.store %y{c}_{q}, %pv[%ks, %jrow{q}, %pc{c}] : f32, view<{splits}x[%J]x{n}xf32>\n" for c in range(2))
     fin = ""
     for q in range(m):
         A = outs[2 * q]
@@ -151,9 +154,7 @@ def _rows(stage, splits, m, rates):
     %y0_{q} = scalar.mulf %d0_{q}, %fkinv : f32 %y1_{q} = scalar.mulf %d1_{q}, %fkinv : f32
     %st{q} = scalar.andi %w0l, %pl{q} : i1
     scf.if %st{q} {{
-      view.store %y0_{q}, %pv[%ks, %jrow{q}, %pc0] : f32, view<{splits}x[%J]x{n}xf32>
-      view.store %y1_{q}, %pv[%ks, %jrow{q}, %pc1] : f32, view<{splits}x[%J]x{n}xf32>
-    }}
+{store(q) if store else pairs(q)}    }}
 """
     return f"""{mem}    %sxk0 = index.add %kt0, %lane : index
     {", ".join(f"%sxacc{q}" for q in range(m))} = scf.for %sk_r = [%sxk0 to %kt1 step %c32]({", ".join(f"%sa{q} = %zf1" for q in range(m))} : {sx_ty}) -> ({sx_ty}) {{

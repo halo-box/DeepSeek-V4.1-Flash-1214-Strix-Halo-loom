@@ -68,11 +68,29 @@ Benchmarks: the GPU is shared and its clock follows the load, so compare under s
 - Prefill's grouped expert GEMM for small decode steps: 36 against 54 tok/s on four streams.
 - HIP versions of the expert decode: u24 multiply, fewer instructions, other tile orders. Only wave64 helped, and it is in Loom now.
 - Skipping unused dense rows at 4 rows or fewer: no change.
+- Read-ahead depth (0, 3, 4, 6) and K splits (half, double) of the small-step expert kernel `gen_moes`: all slower or equal. It is balanced:
+  layer 20, 16 tokens, 470 MiB of distinct experts, w1 / w3: 2,062 us; reads without unpacking 1,830, unpacking without reads 1,830, neither 924.
+  It reads ~157 GB/s over all three matrices (dense kernels ~206), so at most ~20% of the expert time is left, and only if both sides get faster.
 
 ## Rules of work
 
 - Read how both do it first, then change ours. Compare on the same prompts on both servers.
   The prefill rewrites since `93777d3` are not yet checked against the reference.
+
+## Image input
+
+`kit/vision/deepseek.py`, `x3k/gen_ds4vl.py`; on when the quant has `vision.safetensors` (`DS4_VISION=0` / `VISION=0`: the text programs, byte for byte).
+Tested by kernel, by layer and by tower, not yet served.
+
+- The official `bias_vl` of the drafter is never used: `DSparkBlock` routes drafts as text, and its prefill runs no experts. So the drafter has no image path.
+- An image row of an epoch is a negative id, -(feature offset / 16): every program keeps its i32 [t] ids, and kind and feature place are in one word.
+  Engram's history needs no mark either: a position behind an image row is stored as the pad, which is what any later n-gram would read there.
+- The tail's stash also carries the rows' kinds (128 bytes in its header), because layers 20 .. 39 may route them an epoch later.
+- A resize that equals Pillow to the bit needs F64 coefficients: the batch callback computes them in the VM, the device only adds integers.
+- The tower amplifies rounding: one picture's error over the whole tower says little (0.008 .. 0.032 over 24 runs of one picture with 3e-4 noise on its input).
+  `test_deepseek.py blocks` compares every block from its own input and tells rounding from a wrong kernel.
+- Memory (computed): weights 0.97 GB, scratch at most 0.29 GB, 21 MB of rows per 1,024-row image; loaded by the first image, evicted under pressure.
+  An unpinned language model can be evicted for it as well, so `start.sh` pins it.
 
 ## Memory lessons
 
@@ -104,4 +122,9 @@ reference model itself changed its choice between seeds. `ds4/judge_replies.py` 
 - No gain: 4,352-token chunks (1.6 GB more memory). 6,144 and 8,192 do not fit under 121 GB.
 - Expert tiles skip a wave's second 16-row block when it is empty: 72.6 -> 69.7 ms a layer alone (4,096 tokens, twice); served, the gain is
   inside the noise. Four alternating fresh servers: 1,366-1,417 at 4K, 1,336-1,363 at 8K, 1,305-1,348 at 16K. Compare builds alternately.
+- Real routing (4,096 tokens of code, of prose): ~160 of a layer's ~390 expert tiles hold 5 rows on average, 4% of the rows and 20% of the expert
+  GEMM time. Experts with up to 4 tokens now use the decode loops (`gen_moeq.small`, 41-57 us an expert against 77), never the last tile of a
+  split expert (its rows are a race, and the two kernels round differently). Partials are f16 (largest value on real text: 58). 66.6 -> 63.0 ms a
+  layer; served +3.2% on real text (1.3 to 4.7), +1% on sparkDash's filler.
+- No gain: reading a row's input once for w1 and w3; 128-column tiles for the 16-row class.
 - No gain: 256-row expert tiles (74.8 against 72.5 ms); DSpark drafting with several streams, also with new step costs (x3 46 against 51).

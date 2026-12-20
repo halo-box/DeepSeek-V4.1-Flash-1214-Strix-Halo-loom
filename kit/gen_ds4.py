@@ -24,10 +24,12 @@ if X3K not in sys.path:
 import ds4_block  # noqa: E402
 import gen_ds4_draft  # noqa: E402
 import gen_ds4tail  # noqa: E402
+import gen_ds4vl  # noqa: E402
 import gen_engram  # noqa: E402
 import gen_moeq  # noqa: E402
 
 DRAFTED = False
+VISION = None   # the id that stands for an image row (cfg["vision"]["image_token"]) in a build with image input (x3k/gen_ds4vl.py)
 _TENS = None
 from gen_ds4attn import PACKED, PEND, RING, RING_ROW  # noqa: E402
 import gen_ds4kv  # noqa: E402
@@ -201,7 +203,7 @@ def typed(line):
 
 
 def tail_lines(lines):
-    """The layer's launches over the packed tails: live rows as the grid, the tails' records and token infos."""
+    """The layer's launches over the packed tails: live rows as the grid, the tails' records, token infos and (image input) row kinds."""
     out = []
     for ln in lines:
         m = re.search(r"kernel\.launch @(\w+)", ln)
@@ -210,7 +212,7 @@ def tail_lines(lines):
         ln = ln.replace("[%c0x to %t step %ixr", "[%c0x to %ttop step %ixr").replace("= index.max %t, %ixs", "= index.max %td, %ixs")
         ln = ln.replace("%gs_rows = index.add %t,", "%gs_rows = index.add %td,").replace("%gs64_rows = index.add %t64,", "%gs64_rows = index.add %td64,")
         ln = ln.replace("scf.for %r0 = [%c0x to %t step", "scf.for %r0 = [%c0x to %ttop step").replace("scf.if %mq_has", "scf.if %mq_tail")
-        ln = re.sub(r"%info\b", "%tinfo", re.sub(r"%meta\b", "%tmeta", ln)).replace("@ds4_attn_px_r1[", "@ds4_attn_px_r1_tail[")
+        ln = re.sub(r"%tokens\b", "%tkind", re.sub(r"%info\b", "%tinfo", re.sub(r"%meta\b", "%tmeta", ln))).replace("@ds4_attn_px_r1[", "@ds4_attn_px_r1_tail[")
         out.append(ln)
     return out
 
@@ -236,8 +238,9 @@ def index_scratch():
 def program_parts(gl):
     cfg = gl.CFG
     tens = cfg["tensors"]
-    global DRAFTED, _TENS
+    global DRAFTED, VISION, _TENS
     DRAFTED = bool(gl.gen_draft.DRAFT and gl.gen_draft.DRAFT.get("arch"))
+    VISION = (cfg.get("vision") or {}).get("image_token")
     _TENS = tens
     params = {}
 
@@ -267,7 +270,7 @@ def program_parts(gl):
         return c
 
     NAMES = view_names()
-    STRIP_VIEWS = {"%info_s", "%sel_s", "%res_s", "%x_s"}
+    STRIP_VIEWS = {"%info_s", "%sel_s", "%res_s", "%x_s", "%tok_s"}
     KS = set()
     pro_ctx = ctx()
     used_layers = []
@@ -301,6 +304,10 @@ def program_parts(gl):
                                 "  kernel.launch @g_token_info[%t](%t, %spans, %tmeta, %tinfo) : [index](index, index, buffer, buffer)", TAIL_GRID]
             if TAIL_ONCE and DRAFTED:
                 lines.append("  kernel.launch @ds4_tail_stash[%spans](%tmeta, %metadata, %x, %mixf, %spans, %t, %origins, %arena) : [index](buffer, buffer, buffer, buffer, index, index, buffer, buffer)")
+                if VISION:
+                    lines.append("  kernel.launch @ds4_tail_kinds_stash[%spans](%tmeta, %metadata, %tokens, %spans, %t, %origins, %arena) : [index](buffer, buffer, buffer, index, index, buffer, buffer)")
+            if VISION:
+                lines.append("  kernel.launch @ds4_tail_kinds[%td](%tmap, %metadata, %tokens, %tkind, %t, %origins, %arena) : [index](buffer, buffer, buffer, buffer, index, buffer, buffer)")
             lines.append("  kernel.launch @ds4_tail_gather[%td](%x, %mixf, %tx, %tmix, %tmap, %metadata, %t, %origins, %arena) : [index](buffer, buffer, buffer, buffer, buffer, buffer, index, buffer, buffer)")
             lines += tail_move("%tx", "%x", 5120, 2) + tail_move("%tmix", "%mixf", 8, 2)
             c = ctx()
@@ -327,17 +334,18 @@ def program_parts(gl):
         if i in (1, 14):
             e = f"{p}.engram"
             li = f"%c{(1, 14).index(i)}x"
+            gate = "ds4_engram_gate" + ("_vl" if VISION else "")
 
             def engram_strip():
                 launch(c, "ds4_engram_emb", "%gs", ["%res_s", "%emb", "%ts", li])
                 c.linear_strip(e + ".wkv", "%emb", 6144, 25600, "%ekv")
-                launch(c, "ds4_engram_gate", "%gs", ["%x_s", "%ekv", W(e + ".q_weight"), W(e + ".k_weight"), "%ts"])
+                launch(c, gate, "%gs", ["%x_s", "%ekv", W(e + ".q_weight"), W(e + ".k_weight"), *(["%tok_s"] if VISION else []), "%ts"])
             c.emit("  scf.if %gbig {")
-            c.strips({"res_s": ("%residual", None, ENGRAM_ROW), "x_s": ("%residual", "%ax_at", S * H * 4)}, engram_strip)
+            c.strips({"res_s": ("%residual", None, ENGRAM_ROW), "x_s": ("%residual", "%ax_at", S * H * 4), **({"tok_s": ("%tokens", None, 4)} if VISION else {})}, engram_strip)
             c.emit("  } else {")
             launch(c, "ds4_engram_emb", "%t", ["%residual", "%emb", "%t", li])
             c.linear(e + ".wkv", "%emb", 6144, 25600, "%ekv", small=True)
-            launch(c, "ds4_engram_gate", "%t", ["%x", "%ekv", W(e + ".q_weight"), W(e + ".k_weight"), "%t"])
+            launch(c, gate, "%t", ["%x", "%ekv", W(e + ".q_weight"), W(e + ".k_weight"), *(["%tokens"] if VISION else []), "%t"])
             c.emit("  }")
         entered = i > 0 and i not in (1, 14)  # the previous layer's last boundary left this layer's %hdots and %h
         sink = lambda half, mix, sfx: launch(c, "ds4_hc_sinkhorn_w" + sfx, "%t", ["%hdots", W(f"{p}.hc_{half}_scale"), W(f"{p}.hc_{half}_base"), mix, "%t"])
@@ -365,7 +373,10 @@ def program_parts(gl):
         launch(c, "ds4_hc_pre", "%t", ["%x", "%mixa", W(p + ".ffn_norm.weight"), "%h", "%t"])
         launch(c, "ds4_router_scores", "%t", ["%h", W(p + ".ffn.gate.weight"), "%rsc", "%t"])
         c.emit("  }")
-        launch(c, "ds4_router_select_w", "%t", ["%rsc", W(p + ".ffn.gate.bias"), "%ridx", "%rwts", "%t"])
+        if VISION:
+            launch(c, "ds4_router_select_vl", "%t", ["%rsc", W(p + ".ffn.gate.bias"), W(p + ".ffn.gate.bias_vl"), "%tokens", "%ridx", "%rwts", "%t"])
+        else:
+            launch(c, "ds4_router_select_w", "%t", ["%rsc", W(p + ".ffn.gate.bias"), "%ridx", "%rwts", "%t"])
         launch(c, "ds4_route_mask", "%t", ["%ridx", "%info", "%t"])
         m = f"ds4.moe.{i}"
         c.emit("  scf.if %gbig {")
@@ -487,6 +498,8 @@ def program_parts(gl):
             "  %tmap_sz = index.scale %t, %tl4 : index, offset -> offset %tmap = buffer.alloca<global> align(256) %tmap_sz : buffer",
             "  %tinfo_sz = index.scale %t, %tl16 : index, offset -> offset %tinfo = buffer.alloca<global> align(256) %tinfo_sz : buffer",
 ]
+    if VISION:
+        pro += ["  %tkind = buffer.alloca<global> align(256) %tmap_sz : buffer"]
     if DRAFTED:
         pro.append(gen_ds4_draft.fb_lines())
     # one operation a line: kit/build.py folds the scratch size from this text
@@ -504,7 +517,8 @@ def program_parts(gl):
         f"  %eng_ipad = index.constant {cfg['ds4']['engram_pad']} : index %eng_hist = index.constant {HISTOFF} : index",
         hist.format(meta="%metadata"),
         f'  %p_embed = command.parameter %weights, "embed.weight" : view<{tens["embed.weight"]["bytes"]}xi8>',
-        typed(f"  kernel.launch @ds4_embed[%t](%tokens, %p_embed, %ax, %t) : [index](buffer, view<{tens['embed.weight']['bytes']}xi8>, buffer, index)"),
+        typed(f"  kernel.launch @ds4_embed_vl[%t](%tokens, %info, %p_embed, %ax, %t) : [index](buffer, buffer, view<{tens['embed.weight']['bytes']}xi8>, buffer, index)" if VISION else
+              f"  kernel.launch @ds4_embed[%t](%tokens, %p_embed, %ax, %t) : [index](buffer, view<{tens['embed.weight']['bytes']}xi8>, buffer, index)"),
         typed("  kernel.launch @ds4_mix_identity[%t](%mixid, %t) : [index](buffer, index)")]) + "\n"
     KS |= {("mm16", int(tens["head.trellis"]["shape"][0]) // 8, 4, 1, True), ("epi16", V, 4, 1)}
     globals()["_KS"] = KS
@@ -560,7 +574,9 @@ def kernels(G, gdn, R, row_scale, gemm_fn):
     out.append(gen_ds4idx.library())
     out.append(gen_ds4tail.library())
     import gen_engram
-    out.append(gen_engram.library())
+    out.append(gen_engram.library(bool(VISION)))
+    if VISION:
+        out.append(gen_ds4vl.library())
     out.append(gen_nemochonk.k_head_gather(G))
     out.append(gen_nemochonk.k_head_partials(G))
     return "".join(out)

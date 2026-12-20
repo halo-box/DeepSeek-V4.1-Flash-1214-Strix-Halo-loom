@@ -368,8 +368,9 @@ command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %ou
 
 
 def stage_keys(c):
-    """@vision_stage's config keys after (height, width): granite4_vision's anyres sizes, minicpmv4_7's slice grid."""
-    return ANYRES_KEYS if c.get("family") == EN.GRANITE else MCV_KEYS if c.get("family") == EN.MINICPM else ()
+    """@vision_stage's config keys after (height, width): granite4_vision's anyres sizes, minicpmv4_7's slice grid, or the config's own
+    stage_keys (deepseek.py)."""
+    return ANYRES_KEYS if c.get("family") == EN.GRANITE else MCV_KEYS if c.get("family") == EN.MINICPM else c.get("stage_keys", ())
 
 
 def stage_decl(c):
@@ -410,7 +411,7 @@ func.def public @text_image_prepare_v1(%directory: buffer, %options: buffer) -> 
   %c0 = scalar.constant 0 : i32
   func.call @parameter(%stage, %c0, %c0, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
   %units = scalar.constant 1 : i64
-  %upload = scalar.constant {4096 * 4096 * 4 + 65536} : i64
+  %upload = scalar.constant {4096 * 4096 * 4 + c.get("upload_room", 65536)} : i64
   %output = scalar.constant {max_rows * out_dim * 4} : i64
   %state_bytes = index.constant 1 : offset
   %state = buffer.alloca<private> align(1) %state_bytes : buffer

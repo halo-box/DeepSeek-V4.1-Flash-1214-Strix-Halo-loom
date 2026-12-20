@@ -3,9 +3,11 @@
 <h1 align="center">DeepSeek-V4.1-Flash-1214 on one AMD Strix Halo, with Loom</h1>
 
 Serves the full **DeepSeek-V4.1-Flash-1214** from a single 128 GB AMD Strix Halo (`gfx1151`) through an OpenAI-compatible API: DSpark speculative
-decoding and copy drafting, a 1,048,576-token context and four conversations at once.
+decoding and copy drafting, image input, a 1,048,576-token context and four conversations at once.
 
-> **Status: first release, 2026-12-19.** Measured on one machine.
+> **Status: second release, 2026-12-20:** image input, faster prefill, and a memory guard that counts what the GPU can really use. Measured on one machine.
+>
+> **On Ubuntu 26.04, boot with `kho=off`** (see [Requirements](#requirements)): the kernel otherwise keeps 8.7 GiB that the GPU cannot use, and the server does not start.
 
 It is built on [Mia's AI Lab's One-DGX-Spark recipe](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark), rewritten for AMD's
 [Loom](https://github.com/ROCm/hrx-system) compiler, and serves
@@ -13,7 +15,7 @@ It is built on [Mia's AI Lab's One-DGX-Spark recipe](https://github.com/MiaAI-La
 and loom-fun's: see [CREDITS.md](CREDITS.md).
 
 - **One command:** `./start.sh` prepares and starts, `./stop.sh` stops.
-- **Not included:** images. The quant has the vision tower; this port does not run it yet.
+- **Images:** up to 4 a request (PNG, JPEG, WebP, GIF), sent as `image_url` parts. `VISION=0` turns them off.
 
 ---
 
@@ -37,16 +39,17 @@ here. Greedy, thinking off, one stream: 29 tok/s on prose, 43 on code, 77 repeat
 
 | Context | Prompt tokens | Prefill (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| **4K** | `4,111` | **1,407** | `3.31 s` |
-| **8K** | `8,215` | **1,336** | `6.54 s` |
-| **16K** | `16,405` | **1,348** | `12.56 s` |
-| **32K** | `32,790` | **1,282** | `25.96 s` |
+| **4K** | `4,116` | **1,378** | `3.35 s` |
+| **8K** | `8,210` | **1,362** | `6.41 s` |
+| **16K** | `16,406` | **1,351** | `12.53 s` |
+| **32K** | `32,789` | **1,339** | `24.87 s` |
 | **64K** | `65,559` | **1,267** | `52.14 s` |
 | **128K** | `131,097` | **1,221** | `107.74 s` |
 | **256K** | `262,167` | **1,124** | `233.57 s` |
 
-Runs differ by 2 to 4%, and a hot machine is slower. Real text and code is slower than this filler: about 960 tok/s at 3.7K tokens and 1,020 to 1,100 from 7K
-to 14K. Prompts under 2K run at about 1,000.
+4K to 32K are means of four runs on two fresh servers; 64K and up are from the first release, not measured again. Runs differ by 2 to 4%. Real text and code
+is slower than this filler: about 1,100 tok/s at 4K to 5K tokens, 1,160 at 10K and 1,200 at 20K to 40K, with the Engram rows already in the file cache.
+Prompts under 2K run at about 1,000. After pictures, prefill is 1 to 1.5% slower: the vision tower takes memory from the file cache.
 
 ---
 
@@ -73,8 +76,11 @@ tokens; the longest prompt we have run is 262,167.
 ## Requirements
 
 - A Strix Halo with **128 GB**, with the GPU allowed to use nearly all of it as GTT memory.
-- **Nothing else running.** `start.sh` wants 117 GiB available: no browser, no other models, no large files in a RAM-backed `/tmp`. The server uses about
-  119 GB and 8 to 9 GiB stay free. With a higher limit the kernel killed processes on our machine, and once the machine froze.
+- **`kho=off` on the kernel command line** where kexec handover is on (Ubuntu 26.04's 7.0 kernel). It keeps 8.7 GiB that the GPU cannot use but `MemAvailable`
+  counts: the kernel killed our server with 8.4 GiB "available". `start.sh` refuses to start on such a kernel. On Ubuntu: add `kho=off` to
+  `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`, run `sudo update-grub`, reboot; `CmaFree` in `/proc/meminfo` is then 0.
+- **Nothing else running.** `start.sh` wants 117 GiB usable: no browser, no other models, no large files in a RAM-backed `/tmp`. The server uses about
+  119 GB; 9 GiB stay free, 7 to 7.5 GiB once pictures were used.
 - **About 430 GB of disk:** the quant (110 GB), DeepSeek's two Engram shards (203 GB) and derived files (110 GB). Use an NVMe drive: a long prompt reads
   hundreds of thousands of small Engram rows.
 - Linux with glibc 2.39 or newer, `git`, and [uv](https://docs.astral.sh/uv/) or Python 3.12+ with `venv`.
@@ -114,6 +120,7 @@ In `scripts/local.sh` or the environment; all of them are in `scripts/config.sh`
 | `ROWS` | `4` | conversations kept in memory |
 | `MAX_TOKENS` | `4096` | longest reply, thinking included; larger values are not tested yet |
 | `DRAFT_DEPTH` | `7` | `0` turns drafting off |
+| `VISION` | on | `0` turns image input off |
 | `PREFILL` | `4096` | prompt tokens a step; 6144 does not fit |
 | `MEMORY_BYTES` | `121000000000` | do not raise on 128 GB |
 
@@ -125,13 +132,16 @@ In `scripts/local.sh` or the environment; all of them are in `scripts/config.sh`
   Loom package has the same programs.
 - 24 of 24 fresh starts passed a ten-request check, after a bug that had crashed about one start in five was fixed (`tools/check_assumes.py` found it).
 - The same long greedy prompt gives the same reply after a restart.
-- **Not tested:** a full install on an empty disk in one go, other Strix Halo machines, and prompts past 262K tokens.
+- Pictures: 14 questions with known answers (shapes, text, a chart, wide and tall pictures, two pictures in order, a follow-up, a picture across the
+  4,096-token border), three rounds on one server: `tools/image_check.py`. Text replies are the same with and without `VISION`.
+- **Not tested:** photos and other real pictures, WebP and GIF, a full install on an empty disk in one go, other Strix Halo machines, and prompts past 262K tokens.
 
 ## Troubleshooting
 
-- **"only N GiB of memory available"**: close other programs. `Shmem` in `/proc/meminfo` is memory held by files in a RAM-backed folder.
+- **"the kernel keeps several GiB for kexec handover"**: boot with `kho=off`, see Requirements.
+- **"only N GiB of memory usable"**: close other programs. `Shmem` in `/proc/meminfo` is memory held by files in a RAM-backed folder.
 - **503 "retained state leaves insufficient completion capacity"**: lower `MAX_TOKENS` or `CONTEXT`.
-- **The server disappeared**: see `logs/memguard.log`. The guard kills it when less than 5 GiB stay free for 4 s, because the machine freezes when memory
+- **The server disappeared**: see `logs/memguard.log`. The guard kills it when less than 5 GiB stay usable for 4 s, because the machine freezes when memory
   runs out.
 - **Build errors**: `logs/build.log`; `FORCE_BUILD=1 ./start.sh` builds again.
 

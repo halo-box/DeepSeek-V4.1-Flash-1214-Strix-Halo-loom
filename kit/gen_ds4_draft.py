@@ -242,7 +242,8 @@ SURE = float(os.environ.get("DSP_SKIP", "0") or 0)   # > 0: no DSpark pass in a 
 
 
 def k_plan():
-    return gen_dspcopy.library(ROUND_MS, sure=SURE or 2.0, calib=os.environ.get("DSP_CALIB", "1") == "1", compact=os.environ.get("DSP_COMPACT", "1") == "1")
+    import gen_ds4
+    return gen_dspcopy.library(ROUND_MS, sure=SURE or 2.0, image=gen_ds4.VISION, calib=os.environ.get("DSP_CALIB", "1") == "1", compact=os.environ.get("DSP_COMPACT", "1") == "1")
 
 
 def k_gather():

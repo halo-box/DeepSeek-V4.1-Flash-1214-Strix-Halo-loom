@@ -45,7 +45,7 @@ def assemble_control(kit, chat):
             return 1
 
     custom = os.path.join(kit, "chat", chat["call_format"] + ".loom")
-    env = {"chat": chat, "a": Dummy(), "model_id": "deepseek/probe", "pos_bytes": 1, "kv_layers": 1,
+    env = {"chat": chat, "a": Dummy(), "model_id": "deepseek/probe", "pos_bytes": 1, "kv_layers": 1, "kv_planes": 1,
            "qsa_planes": lambda c: 0, "recurrent_bytes": 0, "cfg": {"vocab": 129280}, "ring_offset": lambda x: 0, "RING_BYTES": 0,
            "custom_chat": custom, "json": json, "re": re}
     exec(compile(ast.Module(body=keep, type_ignores=[]), "build.py", "exec"), env)
@@ -444,10 +444,14 @@ class Program:
         self.bind(op, env, [_unsigned(int(self.val(m.group(1), env)), m.group(2))])
 
     def op_scalar_assume(self, op, env, rest):
-        m = re.match(r"(%\S+)\s*\[range\(%\S+,\s*(-?\d+),\s*(-?\d+)\)\]", rest)
-        v = self.val(m.group(1), env)
-        if not int(m.group(2)) <= v <= int(m.group(3)):
-            raise LoomError(f"line {op.line}: assume violated: {v} not in [{m.group(2)}, {m.group(3)}]")
+        v = self.val(re.match(r"%[\w.$-]+", rest)[0], env)
+        at = lambda t: self.val(t, env) if t.startswith("%") else int(t)
+        for lo, hi in re.findall(r"range\(%[\w.$-]+,\s*(-?\d+),\s*(-?\d+)\)", rest):
+            if not int(lo) <= v <= int(hi):
+                raise LoomError(f"line {op.line}: assume violated: {v} not in [{lo}, {hi}]")
+        for bound in re.findall(r"lt\(%[\w.$-]+,\s*([%\w.$-]+)\)", rest):
+            if not v < at(bound):
+                raise LoomError(f"line {op.line}: assume violated: {v} not below {at(bound)}")
         self.bind(op, env, [v])
 
     op_index_assume = op_scalar_assume

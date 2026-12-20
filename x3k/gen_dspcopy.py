@@ -74,7 +74,9 @@ func.def inline @ds4_dsp_hist_load(%origins: buffer, %arena: buffer, %row: index
 """
 
 
-def hist():
+def hist(image=None):
+    """image: the id that stands for an image row (id < 0) in the history."""
+    row = f" %image32 = scalar.constant {image} : i32 %is_image = scalar.cmpi slt, %id_r, %i0 : i32 %id = scf.select %is_image, %image32, %id_r : i32" if image else ""
     return f"""
 kernel.def target(@x3_w32) export("ds4_dsp_hist") @ds4_dsp_hist(%t: index) {{
   %c1 = index.constant 1 : index
@@ -94,7 +96,7 @@ kernel.def target(@x3_w32) export("ds4_dsp_hist") @ds4_dsp_hist(%t: index) {{
     %mixed = scalar.cmpi ne, %mixed32, %i0 : i32 %stride = scf.select %mixed, %c8, %c1i : index
     %n_ids = index.mul %t, %stride : index %tv = buffer.view %ids[%o0] : buffer -> view<[%n_ids]xi32>
     %e_r = index.mul %tok, %stride : index %e = index.assume %e_r [range(%e_r, 0, 65535), lt(%e_r, %n_ids)] : index
-    %id = view.load %tv[%e] : view<[%n_ids]xi32> -> i32
+    %id{"_r" if image else ""} = view.load %tv[%e] : view<[%n_ids]xi32> -> i32{row}
     %at = func.call @ds4_dsp_hist_at(%origins, %row, %pos, %blocks) : (buffer, index, index, index) -> (offset)
     %dv = buffer.view %arena[%at] : buffer -> view<1xi32>
     view.store %id, %dv[0] : i32, view<1xi32>
@@ -658,5 +660,5 @@ kernel.def target(@x3_w32) export("ds4_dsp_learn") @ds4_dsp_learn() {{
 """
 
 
-def library(cost, sure=2.0, **switches):
-    return offsets() + row_at() + copy_p() + hist() + scan() + copy() + gate(sure) + plan(cost, **switches) + learn()
+def library(cost, sure=2.0, image=None, **switches):
+    return offsets() + row_at() + copy_p() + hist(image) + scan() + copy() + gate(sure) + plan(cost, **switches) + learn()

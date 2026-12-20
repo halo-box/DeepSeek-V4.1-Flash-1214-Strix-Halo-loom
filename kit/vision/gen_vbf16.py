@@ -42,22 +42,28 @@ def norm_bf16(W, eps):
     return name, src.replace(a, b)
 
 
-EPIS = ("bias", "bias_gelu_tanh", "bias_acc")
+EPIS = ("bias", "bias_gelu_tanh", "bias_gelu_erf", "bias_acc")
 
 
-def bgemm(K, N, epi, BM=256, out="f32", NP=None, KW=None, nw=1, qscale=None):
+def bgemm(K, N, epi, BM=256, out="f32", NP=None, KW=None, nw=1, qscale=None, bias="f32", qcols=None):
     """The kernel (+ its gfx12 twin unless LOOM_RDNA4=0); see _bgemm."""
-    name, src = _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, False)
+    name, src = _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, False, bias, qcols)
     if _R4.enabled():
-        src = src.rstrip("\n") + "\n\n" + _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, True)[1]
+        src = src.rstrip("\n") + "\n\n" + _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, True, bias, qcols)[1]
     return name, src
 
 
-def _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, r4):
+BIAS = {"f32": "  %bias{c} = view.load %b_view[%egb{c}] : view<{N}xf32> -> f32\n",
+        "bf16": "  %bias{c}_h = view.load %b_view[%egb{c}] : view<{N}xbf16> -> bf16\n  %bias{c} = scalar.extf %bias{c}_h : bf16 to f32\n",
+        None: "  %bias{c} = scalar.constant 0.0 : f32\n"}
+
+
+def _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, r4, bias="f32", qcols=None):
     """Y[rows, NW] (+)= epi(A[rows, K] . W[N, KW]^T + bias) with NW = nw * NP, A BF16 (row stride K, columns past KW are 0
     when KW < K), each W BF16 [N, KW] (its rows as stored), bias f32 [N]. epi: bias | bias_gelu_tanh | bias_acc (Y f32 +=).
     NP > N: output columns N..NP are exactly 0 (a zero-padded FFN width; weight rows clamped). qscale: the first weight's
-    columns (the q projection) times qscale after the bias, as gen_vision.attention scales q. out: f32 | bf16 | f16.
+    columns (the q projection) times qscale after the bias, as gen_vision.attention scales q; qcols: only its first qcols columns (one fused q|k|v weight). out: f32 | bf16 | f16.
+    bias: the bias tensors' format, f32 | bf16, or None (no bias: no %b arguments).
     Launch (rows, x, w_0..w_nw-1, b_0..b_nw-1, y) over (rows, NW); rows a multiple of BM."""
     assert epi in EPIS and BM in (64, 128, 256) and out in TY
     NP = NP or N; KW = KW or K; NW = nw * NP
@@ -71,8 +77,8 @@ def _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, r4):
     RPP = 256 // TPR                 # A rows per pass
     PASSES = BM // RPP
     name = (f"v_bgemm_{epi}_m{BM}_{KW}x{N}" + (f"_k{K}" if K != KW else "") + (f"_n{NP}" if NP != N else "")
-            + (f"_w{nw}" if nw > 1 else "") + ("_qs" if qscale else "") + (f"_{out}" if out != "f32" else ""))
-    ws = [f"%w{i}" for i in range(nw)]; bs = [f"%b{i}" for i in range(nw)]
+            + (f"_w{nw}" if nw > 1 else "") + ("_qs" if qscale else "") + (f"{qcols}" if qcols else "") + (f"_{out}" if out != "f32" else "") + {"f32": "", "bf16": "_bb", None: "_nb"}[bias])
+    ws = [f"%w{i}" for i in range(nw)]; bs = [f"%b{i}" for i in range(nw)] if bias else []
     kn = name + "_rdna4" if r4 else name
     FT = "vector<8xbf16>" if r4 else "vector<16xbf16>"   # WMMA operand fragment
     L = [f'''kernel.def {"target(@rdna4) " if r4 else ""}export("{kn}") @{kn}(%rows: index, %n: index) {{
@@ -83,7 +89,7 @@ def _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, r4):
   %row_tiles = index.div %rows, %cbm : index
   %out_tiles = index.div %n, %c128 : index
   kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%c256, %c1, %c1) : index
-}} launch(%rows_arg: index, %x: buffer, {", ".join(w + ": buffer" for w in ws)}, {", ".join(b + ": buffer" for b in bs)}, %y: buffer) {{
+}} launch(%rows_arg: index, %x: buffer, {", ".join(w + ": buffer" for w in ws + bs)}, %y: buffer) {{
   %rows = index.assume %rows_arg [range(%rows_arg, {BM}, {MAXROWS}), multiple_of(%rows_arg, {BM})] : index
   %origin = index.constant 0 : offset
   %c0 = index.constant 0 : index
@@ -125,6 +131,7 @@ def _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, r4):
     if nw > 1:   # which stacked weight this tile's columns fall in (NP = N: tiles never straddle two)
         L.append(f'''  %which = index.div %out_origin, %cn : index
   %w_local_origin = index.rem %out_origin, %cn : index''')
+        assert bias, "stacked weights carry biases"
         wsel, bsel = ws[0], bs[0]
         for i in range(1, nw):
             L.append(f'''  %is{i}_i = index.constant {i} : index
@@ -134,11 +141,10 @@ def _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, r4):
             wsel, bsel = f"%wsel{i}", f"%bsel{i}"
     else:
         L.append("  %w_local_origin = index.add %out_origin, %c0 : index")
-        wsel, bsel = ws[0], bs[0]
+        wsel, bsel = ws[0], bs[0] if bias else None
     L.append(f'''  %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x{K}xbf16>
   %w_view = buffer.view {wsel}[%origin] : buffer -> view<{N}x{KW}xbf16>
-  %b_view = buffer.view {bsel}[%origin] : buffer -> view<{N}xf32>
-  %xs_bytes = index.constant {BM * 72 * 2} : offset
+{f"  %b_view = buffer.view {bsel}[%origin] : buffer -> view<{N}x{bias}>{chr(10)}" if bias else ""}  %xs_bytes = index.constant {BM * 72 * 2} : offset
   %xs = buffer.alloca<workgroup> align(16) %xs_bytes : buffer
   %xs_view = buffer.view %xs[%origin] : buffer -> view<{BM}x72xbf16>
   %ws_bytes = index.constant {128 * 72 * 2} : offset
@@ -243,10 +249,10 @@ def _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, r4):
     if qscale:
         L.append(f'''  %qs_c = scalar.constant {float(qscale)!r} : f32
   %one_f = scalar.constant 1.0 : f32
-  %is_q = index.cmp ult, %out_origin, %cn : index
+{f"  %cqcols = index.constant {qcols} : index{chr(10)}" if qcols else ""}  %is_q = index.cmp ult, %out_origin, {"%cqcols" if qcols else "%cn"} : index
   %qs = scf.select %is_q, %qs_c, %one_f : f32
   %qs8 = vector.splat %qs : vector<8xf32>''')
-    act = {"bias_gelu_tanh": "gelu_tanh"}.get(epi)
+    act = {"bias_gelu_tanh": "gelu_tanh", "bias_gelu_erf": "gelu_erf"}.get(epi)
     for c in range(4):
         L.append(f'''  %ec{c}_c = index.constant {c * 16} : index
   %ec{c} = index.add %wave_col, %ec{c}_c : index
@@ -255,8 +261,7 @@ def _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, r4):
   %elive{c} = index.cmp ult, %eg{c}, %cn : index
   %egc{c} = index.min %eg{c}, %w_nlast : index
   %egb{c} = index.assume %egc{c} [lt(%egc{c}, %cn)] : index
-  %bias{c} = view.load %b_view[%egb{c}] : view<{N}xf32> -> f32
-  %bias{c}v = vector.splat %bias{c} : vector<8xf32>''')
+{BIAS[bias].format(c=c, N=N)}  %bias{c}v = vector.splat %bias{c} : vector<8xf32>''')
         if NP != N:
             L.append(f"  %elv{c} = vector.splat %elive{c} : vector<8xi1>")
         for r in range(RF):

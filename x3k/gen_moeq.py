@@ -10,12 +10,14 @@ Two buffers of CAP rows x 20,480 B carry a strip: a = rotated inputs of w1 / w3,
       plan: [0] rows in all, [2 + 2 q], [3 + 2 q] first tile and tiles of q = strip * classes + class.
   x3mq_rot[rows](x, idx, rows, plan, suh13, a [2][CAP][H] f16, t, strip)
   x3mq_{gu|dn}_c{C}[n / BN, tiles](a, tiles, plan, blob, table, b, t, strip)      gu: tile index 2 i + w
-  x3mq_act[rows](b [2][CAP][I] f32, idx, wts, rows, plan, svh13, suh2, a [CAP][I] f16, t, strip)
-  x3mq_out[t](b [CAP][H] f32, idx, inv, svh2, y, t, strip)                        strip 0 sets y, the others add
+  x3mq_act[rows](b [2][CAP][I] f16, idx, wts, rows, plan, svh13, suh2, a [CAP][I] f16, t, strip)
+  x3mq_out[t](b [CAP][H] f16, idx, inv, svh2, y, t, strip)                        strip 0 sets y, the others add
 """
 import os
 
 import gen_exl3 as gx
+import gen_gmv3 as g3
+import gen_moes as ms
 import gen_x3gemm as xg
 from gen_moe_x3 import NBW, H, I, E, KU, LIMIT
 
@@ -24,7 +26,7 @@ STRIP = int(os.environ.get("MOEQ_STRIP", 15168))
 TILE = 128
 CAP = STRIP + TILE
 ROW_BYTES = 4 * H
-CLASSES = ((16, 256, 16, 32), (32, 256, 16, 64), (64, 256, 32, 64), (128, 256, 32, 128))   # rows, columns, a wave's rows, columns
+CLASSES = ((4, 128, 0, 0), (16, 256, 16, 32), (32, 256, 16, 64), (64, 256, 32, 64), (128, 256, 32, 128))   # rows, columns, a wave's rows, columns; class 0: small()
 NC = len(CLASSES)
 KEYS = 31
 ST = {"gu": (H, I), "dn": (I, H)}
@@ -67,9 +69,11 @@ func.def readonly inline @x3mq_tiles(%plan: buffer, %at0: offset, %strip: index,
 
 
 def sort():
-    cls = "    %cl0 = scalar.constant 0 : i32\n"
+    """A split expert's last tile never goes to class 0: which pairs land in it is a race, and small() rounds unlike the GEMMs."""
+    cls = (f"    %cl0 = scalar.constant 0 : i32 %above = scalar.constant {CLASSES[0][0] + 1} : i32 %split = scalar.cmpi sgt, %n, %itile : i32 "
+           "%mup = scalar.maxsi %m, %above : i32 %mc = scf.select %split, %mup, %m : i32\n")
     for c in range(NC - 1):
-        cls += (f"    %lim{c} = scalar.constant {CLASSES[c][0]} : i32 %ov{c} = scalar.cmpi sgt, %m, %lim{c} : i32 %up{c} = scf.select %ov{c}, %i1, %i0 : i32 "
+        cls += (f"    %lim{c} = scalar.constant {CLASSES[c][0]} : i32 %ov{c} = scalar.cmpi sgt, %mc, %lim{c} : i32 %up{c} = scf.select %ov{c}, %i1, %i0 : i32 "
                 f"%cl{c + 1} = scalar.addi %cl{c}, %up{c} : i32\n")
     tile = f"""    %j32 = index.cast %j : index to i32 %jr = scalar.muli %j32, %itile : i32 %s0 = scalar.addi %base, %jr : i32 %left = scalar.subi %n, %jr : i32
     %m = scalar.minsi %left, %itile : i32
@@ -263,8 +267,9 @@ def act():
     nb = I // 128
     args = [(n, "buffer") for n in ("b", "idx", "wts", "rows", "plan", "svh13", "suh2", "a")] + [("t", "index"), ("strip", "index")]
     return _head("x3mq_act", args, nb) + ROW + f"""  %blk = index.add %ub, %c0 : index
-  %pv = buffer.view %b[%o0] : buffer -> view<2x{CAP}x{nb}x32x4xf32>
-  %p0 = vector.load %pv[%c0, %row, %blk, %lane, %c0] : view<2x{CAP}x{nb}x32x4xf32> -> vector<4xf32> %p1 = vector.load %pv[%c1, %row, %blk, %lane, %c0] : view<2x{CAP}x{nb}x32x4xf32> -> vector<4xf32>
+  %pv = buffer.view %b[%o0] : buffer -> view<2x{CAP}x{nb}x32x4xf16>
+  %p0h = vector.load %pv[%c0, %row, %blk, %lane, %c0] : view<2x{CAP}x{nb}x32x4xf16> -> vector<4xf16> %p1h = vector.load %pv[%c1, %row, %blk, %lane, %c0] : view<2x{CAP}x{nb}x32x4xf16> -> vector<4xf16>
+  %p0 = vector.extf %p0h : vector<4xf16> to vector<4xf32> %p1 = vector.extf %p1h : vector<4xf16> to vector<4xf32>
   %svv = buffer.view %svh13[%o0] : buffer -> view<{E + 1}x2x{nb}x32x4xf16>
   %svg16 = vector.load %svv[%eid, %c0, %blk, %lane, %c0] : view<{E + 1}x2x{nb}x32x4xf16> -> vector<4xf16> %svg = vector.extf %svg16 : vector<4xf16> to vector<4xf32>
   %svu16 = vector.load %svv[%eid, %c1, %blk, %lane, %c0] : view<{E + 1}x2x{nb}x32x4xf16> -> vector<4xf16> %svu = vector.extf %svu16 : vector<4xf16> to vector<4xf32>
@@ -296,7 +301,7 @@ def out():
   %acc{s} = scf.if %hit{s} -> (vector<4xf32>) {{
     %lo{s} = scalar.andi %iv{s}, %iffff : i32 %rr{s} = index.cast %lo{s} : i32 to index %rw{s} = index.assume %rr{s} [range(%rr{s}, 0, {CAP - 1})] : index
     %ei{s} = view.load %idv[%tok, %cs{s}] : view<[%t]x{KU}xi32> -> i32 %ec{s} = scalar.maxsi %ei{s}, %i0 : i32 %er{s} = index.cast %ec{s} : i32 to index %e{s} = index.assume %er{s} [range(%er{s}, 0, {E - 1})] : index
-    %p{s} = vector.load %pv[%rw{s}, %ub, %lane, %c0] : view<{CAP}x{nb}x32x4xf32> -> vector<4xf32>
+    %ph{s} = vector.load %pv[%rw{s}, %ub, %lane, %c0] : view<{CAP}x{nb}x32x4xf16> -> vector<4xf16> %p{s} = vector.extf %ph{s} : vector<4xf16> to vector<4xf32>
     %sh{s} = vector.load %svv[%e{s}, %ub, %lane, %c0] : view<{E + 1}x{nb}x32x4xf16> -> vector<4xf16> %sf{s} = vector.extf %sh{s} : vector<4xf16> to vector<4xf32>
 {gx._h128(f"%p{s}", f"ho{s}", "%lane")}    %yy{s} = vector.mulf %ho{s}, %sf{s} : vector<4xf32> %an{s} = vector.addf {acc}, %yy{s} : vector<4xf32>
     scf.yield %an{s} : vector<4xf32>
@@ -311,7 +316,7 @@ def out():
   %tok = index.assume %unit [range(%unit, 0, 8191), lt(%unit, %t)] : index
   {" ".join(f"%cs{s} = index.constant {s} : index" for s in range(KU))} %zv = vector.splatf 0.0 : vector<4xf32> %iffff = scalar.constant 65535 : i32
   %strip32 = index.cast %strip : index to i32 %start = scalar.cmpi eq, %strip32, %i0 : i32 %no = scalar.cmpi ne, %i0, %i0 : i32
-  %pv = buffer.view %b[%o0] : buffer -> view<{CAP}x{nb}x32x4xf32> %svv = buffer.view %svh2[%o0] : buffer -> view<{E + 1}x{nb}x32x4xf16>
+  %pv = buffer.view %b[%o0] : buffer -> view<{CAP}x{nb}x32x4xf16> %svv = buffer.view %svh2[%o0] : buffer -> view<{E + 1}x{nb}x32x4xf16>
   %idv = buffer.view %idx[%o0] : buffer -> view<[%t]x{KU}xi32> %ivv = buffer.view %inv[%o0] : buffer -> view<[%t]x{KU}xi32>
 {"".join(body)}  %yv = buffer.view %y[%o0] : buffer -> view<[%t]x{nb}x32x4xf32>
   %write = scalar.ori %start, {any_} : i1
@@ -434,7 +439,8 @@ def gemm(st, c, geom=None):
     loop, acc = chain(0, [f"%T_{q}" for q in range(ra * ca)])
     stores = "".join(f"    %has{i} = index.cmp ult, %wave_row{i}, %rows : index\n    scf.if %has{i} {{\n" + "".join(f"""    %ys{i}_{j} = vector.mulf {acc[i * ca + j]}, %kinv : vector<8xf32>
     %yc{i}_{j}r = index.constant {16 * j} : index %yc{i}_{j} = index.add %wave_col, %yc{i}_{j}r : index
-    vector.fragment.store<result> %ys{i}_{j}, %y_view[%wave_row{i}, %yc{i}_{j}] shape [%c16, %c16] : vector<8xf32>, view<{bm}x{bn}xf32, %y_layout>
+    %yh{i}_{j} = vector.fptrunc %ys{i}_{j} : vector<8xf32> to vector<8xf16>
+    vector.fragment.store<result> %yh{i}_{j}, %y_view[%wave_row{i}, %yc{i}_{j}] shape [%c16, %c16] : vector<8xf16>, view<{bm}x{bn}xf16, %y_layout>
 """ for j in range(ca)) + "    }\n" for i in range(ra))
     return f"""
 kernel.def target(@x3_w32) export("{name}") @{name}(%n: index) {{
@@ -470,8 +476,8 @@ kernel.def target(@x3_w32) export("{name}") @{name}(%n: index) {{
 {loop}  scf.if %slab_live {{
     %cn = index.constant {n} : index %ccap = index.constant {CAP} : index %y_row = index.madd %w, %ccap, %first : index
     %y_layout = encoding.layout.strided [%cn, %c1] : encoding<layout>
-    %y_first = index.madd %y_row, %cn, %out_origin : index %four = index.constant 4 : offset %y_off = index.scale %y_first, %four : index, offset -> offset
-    %y_view = buffer.view %b[%y_off] : buffer -> view<{bm}x{bn}xf32, %y_layout>
+    %y_first = index.madd %y_row, %cn, %out_origin : index %two_b = index.constant 2 : offset %y_off = index.scale %y_first, %two_b : index, offset -> offset
+    %y_view = buffer.view %b[%y_off] : buffer -> view<{bm}x{bn}xf16, %y_layout>
 {stores}  }}
   }}
   kernel.return
@@ -479,8 +485,74 @@ kernel.def target(@x3_w32) export("{name}") @{name}(%n: index) {{
 """
 
 
+def small(st):
+    """Class 0, tiles of up to 4 rows: gen_moes' loops, which decode a matrix into registers, not into workgroup memory; one workgroup per
+    (128 columns, tile), on wave64. Needs gen_exl3.target64() and gen_gmv3.hash_fn()."""
+    k, n = ST[st]
+    tk, tn, gu = k // 16, n // 16, st == "gu"
+    mats = 2 if gu else 1
+
+    def member(q):
+        return (f"    %cq{q} = index.constant {q} : index %pl{q} = index.cmp ult, %cq{q}, %rows : index %jr{q} = index.add %first, %cq{q} : index "
+                f"%jrow{q} = index.assume %jr{q} [range(%jr{q}, 0, {CAP - 1})] : index\n")
+
+    def store(q):
+        return "".join(f"      %yh{c}_{q} = scalar.fptrunc %y{c}_{q} : f32 to f16 view.store %yh{c}_{q}, %pv[%jrow{q}, %pc{c}] : f16, view<{CAP}x{n}xf16>\n" for c in range(2))
+    body = None
+    for m in reversed(ms.ROWS):
+        rows = ms._rows(st, 1, m, RATES, member, store, CAP, quads=False)
+        body = rows if body is None else (f"    %fits{m}c = index.constant {m} : index %fits{m} = index.cmp ule, %rows, %fits{m}c : index\n"
+                                          f"    scf.if %fits{m} {{\n{rows}    }} else {{\n{body}    }}\n")
+    return gx.to_w64(f"""
+kernel.def target(@x3_w32) export("x3mq_{st}_c0") @x3mq_{st}_c0(%n: index) {{
+  %c1 = index.constant 1 : index %c256 = index.constant 256 : index %cnt = index.constant {n // 128} : index
+  kernel.launch.config workgroups(%cnt, %n, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%a_arg: buffer, %tiles_arg: buffer, %plan_arg: buffer, %blob_arg: buffer, %table_arg: buffer, %b_arg: buffer, %strip_arg: index) {{
+  %a, %tiles, %plan, %blob, %table, %b = buffer.assume.noalias %a_arg, %tiles_arg, %plan_arg, %blob_arg, %table_arg, %b_arg : buffer, buffer, buffer, buffer, buffer, buffer
+  %strip = index.assume %strip_arg [range(%strip_arg, 0, 7)] : index
+{gx.CONSTS}  %iffff = scalar.constant 65535 : i32 %i5 = scalar.constant 5 : i32 %i31 = scalar.constant 31 : i32
+  {g3._shift_consts()}
+  {" ".join(f"%ik{4 * r} = scalar.constant {4 * r} : i32 %if{r} = scalar.constant {r // 2 - 16 + 128 * r} : i32 %ir{r} = scalar.constant {r} : i32" for r in RATES)}
+  %ones8 = vector.splati 1 : vector<32xi8> %v6400 = vector.splati 25600 : vector<8xi32> %z4 = vector.splatf 0.0 : vector<4xf32>
+  %f1534 = scalar.constant 1534.0 : f32 %fkinv = scalar.constant {gx.KINV!r} : f32 %zf1 = scalar.constant 0.0 : f32
+  %nb_r = kernel.workgroup.id<x> : index %nb = index.assume %nb_r [range(%nb_r, 0, {n // 128 - 1})] : index
+  %gy = kernel.workgroup.id<y> : index %cm = index.constant {mats} : index %ti = index.div %gy, %cm : index %w_r = index.rem %gy, %cm : index %w = index.assume %w_r [range(%w_r, 0, {mats - 1})] : index
+  %plv = buffer.view %plan[%o0] : buffer -> view<64xi32> %cnc = index.constant {NC} : index
+  %q = index.mul %strip, %cnc : index %qa_r = index.madd %q, %c2, %c2 : index %qa = index.assume %qa_r [range(%qa_r, 0, 62)] : index %qb = index.add %qa, %c1 : index
+  %t0 = view.load %plv[%qa] : view<64xi32> -> i32 %tn32 = view.load %plv[%qb] : view<64xi32> -> i32
+  %ti32 = index.cast %ti : index to i32 %live = scalar.cmpi slt, %ti32, %tn32 : i32
+  scf.if %live {{
+    %at32 = scalar.addi %t0, %ti32 : i32 %at_b = scalar.assume %at32 [range(%at32, 0, 1023)] : i32 %at = index.cast %at_b : i32 to index
+    %tv = buffer.view %tiles[%o0] : buffer -> view<1024x4xi32>
+    %e32 = view.load %tv[%at, %c0] : view<1024x4xi32> -> i32 %f32v = view.load %tv[%at, %c1] : view<1024x4xi32> -> i32 %m32 = view.load %tv[%at, %c2] : view<1024x4xi32> -> i32
+    %e_b = scalar.assume %e32 [range(%e32, 0, {E - 1})] : i32 %eid = index.cast %e_b : i32 to index
+    %f_b = scalar.assume %f32v [range(%f32v, 0, {STRIP - 1})] : i32 %first = index.cast %f_b : i32 to index %rows = index.cast %m32 : i32 to index
+    %col0w = index.constant {0 if gu else 4} : index %colo = index.madd %w, %c2, %col0w : index %colk = index.add %colo, %c1 : index
+    %tbv = buffer.view %table[%o0] : buffer -> view<{E + 1}x8xi32>
+    %of32 = view.load %tbv[%eid, %colo] : view<{E + 1}x8xi32> -> i32 %k2v = view.load %tbv[%eid, %colk] : view<{E + 1}x8xi32> -> i32
+    %of_b = scalar.assume %of32 [range(%of32, 0, {NBW - 1})] : i32 %ofs = index.cast %of_b : i32 to index
+    %li = index.cast %lane : index to i32 %nbw = index.constant {NBW} : index
+    %wbuf = buffer.assume.noalias %blob : buffer %c4o = index.constant 4 : offset %i65536 = scalar.constant 65536 : i32
+    %l4 = index.rem %lane, %c4 : index %ld4 = index.div %lane, %c4 : index
+    %r0 = index.mul %l4, %c2 : index %r2 = index.add %r0, %c8 : index
+    %col0 = index.madd %wave, %c16, %ld4 : index %col1 = index.add %col0, %c8 : index
+    %nt = index.madd %nb, %c8, %wave : index
+    %ctn = index.constant {tn} : index %kt0 = index.constant 0 : index %kt1 = index.constant {tk} : index
+    %mat_x = index.constant {CAP * k * 2} : offset %mat_xo = index.scale %w, %mat_x : index, offset -> offset
+    %xv = buffer.view %a[%mat_xo] : buffer -> view<{CAP}x{tk}x16xf16>
+    %mat_y = index.constant {CAP * n * 2} : offset %mat_yo = index.scale %w, %mat_y : index, offset -> offset
+    %pv = buffer.view %b[%mat_yo] : buffer -> view<{CAP}x{n}xf16>
+    %w0l = index.cmp eq, %l4, %c0 : index
+    %cb = index.mul %nb, %c128 : index
+    %pc0 = index.add %cb, %col0 : index %pc1 = index.add %cb, %col1 : index
+{body}  }}
+  kernel.return
+}}
+""")
+
+
 def library():
-    return grids() + sort() + rot() + act() + out() + "".join(gemm(st, c) for st in ST for c in range(NC))
+    return grids() + sort() + rot() + act() + out() + "".join(gemm(st, c) if c else small(st) for st in ST for c in range(NC))
 
 
 def launches(launch, grid, w, strips, x="%h", idx="%ridx", wts="%rwts", y="%y", a="%mqa", b="%mqb"):

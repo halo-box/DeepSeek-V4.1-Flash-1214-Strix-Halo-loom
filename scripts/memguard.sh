@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Memory watchdog for the server process. The Strix Halo GPU shares system memory with the host: a process that takes all
 # of it does not get a clean out-of-memory error, the machine stops answering. The guard kills the server (SIGKILL) when
-# MemAvailable stays under FLOOR GiB for HOLD seconds, or under HARD GiB in two samples in a row (0.25 s apart).
-# A dip that recovers is logged, not acted on.
+# the usable memory stays under FLOOR GiB for HOLD seconds, or under HARD GiB in two samples in a row (0.25 s apart).
+# A dip that recovers is logged, not acted on. Usable = MemAvailable - CmaFree: kernel and GPU allocations cannot use free CMA
+# pages (kexec handover holds 8.7 GiB of them on Ubuntu 26.04), but MemAvailable counts them.
 # Usage: memguard.sh start <pid> <floor GiB> <log> <guard pid file> [hold s [hard GiB]]
 #        memguard.sh stop <guard pid file>
 set -u
 export LC_ALL=C   # awk and EPOCHREALTIME write a decimal point in every locale
 stamp() { date '+%Y-%m-%d %H:%M:%S'; }
-avail_kb() { awk '/^MemAvailable:/ {print $2; exit}' "${MEMGUARD_MEMINFO:-/proc/meminfo}"; }
+avail_kb() { awk '/^MemAvailable:/ {a = $2} /^CmaFree:/ {c = $2} END {print a - c}' "${MEMGUARD_MEMINFO:-/proc/meminfo}"; }
 
 stop_guard() {
   local pf=$1 pid
@@ -25,7 +26,7 @@ run_guard() {
   hold_us=$(awk -v h="${5:-4}" 'BEGIN {printf "%d", h * 1000000}')
   echo "$BASHPID" > "$pf"
   trap 'rm -f "$pf"; exit 0' TERM INT
-  echo "$(stamp) memguard: watching pid $target, floor $2 GiB for ${5:-4} s, hard ${6:-1} GiB (MemAvailable $(( $(avail_kb) / 1048576 )) GiB)" >> "$log"
+  echo "$(stamp) memguard: watching pid $target, floor $2 GiB for ${5:-4} s, hard ${6:-1} GiB (usable $(( $(avail_kb) / 1048576 )) GiB)" >> "$log"
   while [[ -d /proc/$target ]]; do
     sleep 0.25
     a=$(avail_kb); now=${EPOCHREALTIME/[.,]/}
@@ -38,7 +39,7 @@ run_guard() {
     if (( a < hard_kb )); then (( ++hard_n )); else hard_n=0; fi
     (( hard_n < 2 && now - since < hold_us )) && continue
     kill -9 "$target" 2>/dev/null
-    echo "$(stamp) memguard: KILLED pid $target, MemAvailable $(( a / 1024 )) MiB (lowest $(( low / 1024 )) MiB)" >> "$log"
+    echo "$(stamp) memguard: KILLED pid $target, usable $(( a / 1024 )) MiB (lowest $(( low / 1024 )) MiB)" >> "$log"
     ps -eo rss,pid,comm --sort=-rss | head -6 >> "$log"
     break
   done

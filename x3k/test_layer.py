@@ -4,7 +4,7 @@ included. Checks the wiring of the layer text (buffers, branches, strips, views)
 decoder tail (20 ..) run on the span's last 128 tokens. An f16 and a packed KV package (gen_ds4kv.py): the packed rows the new one stored
 must be the official quantization of what the old one stored, the rest differs by the quantization.
 usage: test_layer.py PKG_OLD PKG_NEW LAYER [T]   env CTX_NEW: the context PKG_NEW runs at (4,096; two packed packages must then agree to the
-byte, however many score strips the larger one takes); BENCH=1: the p50 time of the launches in place of the comparison (the strips' grids are
+byte, however many score strips the larger one takes); MAX_GIB: refuse a replay whose buffers are larger; BENCH=1: the p50 time of the launches in place of the comparison (the strips' grids are
 upper bounds, so the new text is charged for a few hundred empty workgroups a layer)"""
 import json
 import os
@@ -125,7 +125,8 @@ def slot_at(packed, ctx):
     return (ctx // 16 * kv.BLOCK_BYTES + 255) // 256 * 256 if packed else PLANES * ctx * 1024
 
 
-def state(T, ctx=CTX, packed=False):
+def state(T, ctx=CTX, packed=False, images=None):
+    """images: T bools, the rows that are image rows (a package with image input)."""
     rng = np.random.default_rng(11)
     blocks = ctx // 16
     slot = slot_at(packed, ctx)
@@ -143,7 +144,8 @@ def state(T, ctx=CTX, packed=False):
     for li in range(2):
         at = li * gen_engram.LROW + gen_engram.NCOL * gen_engram.WROW
         res[:, at:at + gen_engram.NCOL * gen_engram.SROW] = 120
-    return {"%residual": np.concatenate([res.reshape(-1), np.zeros(T * (3 * 5120 * 4 + gen_ds4tail.CARRY_ROW) + gen_ds4tail.CARRY_BYTES + 4096, np.uint8)]), "%origins": origins, "%info": info, "%mixf": mix, "%x": x, "%y": y, "%metadata": meta_bytes([(T - DEAD, 0, 0)])}, \
+    return {"%residual": np.concatenate([res.reshape(-1), np.zeros(T * (3 * 5120 * 4 + gen_ds4tail.CARRY_ROW) + gen_ds4tail.CARRY_BYTES + 4096, np.uint8)]), "%origins": origins, "%info": info, "%mixf": mix, "%x": x, "%y": y, "%metadata": meta_bytes([(T - DEAD, 0, 0)]),
+            "%tokens": np.where(np.zeros(T, bool) if images is None else images, -99, 99).astype(np.int32)}, \
         slot + 40 * RING * 1024 + 4 * PEND * 4096 + 512 + gen_ds4tail.STASH_BYTES + 3 * RING * 1024
 
 
@@ -152,7 +154,7 @@ def residual_bytes(pkg):
     return int(re.search(r"%eng_scratch = scalar\.constant (\d+)", (pkg / "program/storage.loom").read_text())[1])
 
 
-def replay(tag, pkg, L, T, ctx=CTX):
+def replay(tag, pkg, L, T, ctx=CTX, images=None):
     text = (pkg / "program/llm.loom").read_text()
     a = text.index("command.def public @")
     prog = Program([m[0] for m in re.finditer(r"command\.def public @(?:llm_ds4_part\d|llm_advance)\(\).*?\n(?=}\n)", text, re.S)], T, ctx)
@@ -162,14 +164,18 @@ def replay(tag, pkg, L, T, ctx=CTX):
     def first(p):
         return next((n for n, (_, _, args) in enumerate(ls) if any(isinstance(v, tuple) and v[0].startswith(p) for v in args)), len(ls))
     at = first(f"%p_layers_{L}_hc_attn_scale")
-    begin = next((j for j in range(at, -1, -1) if ls[j][0] in ("ds4_hc_post", "ds4_hc_boundary")), None)
+    begin = next((j for j in range(at, -1, -1) if ls[j][0].startswith(("ds4_hc_post", "ds4_hc_boundary"))), None)
     begin = next(j for j, c in enumerate(ls) if c[0] == "ds4_mix_identity") if begin is None else begin
-    setup = [c for c in ls[:begin] if c[0] == "ds4_tail_plan" or c[0] == "g_token_info" and c[2][3][0] == "%tinfo"]
+    setup = [c for c in ls[:begin] if c[0] in ("ds4_tail_plan", "ds4_tail_kinds") or c[0] == "g_token_info" and c[2][3][0] == "%tinfo"]
     end = first(f"%p_layers_{L + 1}_attn_wq_a") if L < 39 else next(j for j, c in enumerate(ls) if c[0].startswith("g_nc_head"))
     ls = setup + ls[begin:end]
     d = WORK / tag
     (d / "out").mkdir(parents=True, exist_ok=True)
-    init, arena = state(T, ctx, packed)
+    init, arena = state(T, ctx, packed, images)
+    if re.search(r"ds4_hc_(boundary_b\w|post_b)$", prog.launches[begin][0]):   # the streams lie there in bf16 [t][4][2][5120], half 0 (gen_ds4pf._streams)
+        half = np.zeros((T, 4, 2, 5120), np.uint16)
+        half[:, :, 0] = init["%x"].view(np.uint32) >> 16
+        init["%x"] = half.reshape(T, 4, -1).view(np.float32)
     for n, at in (("%x", prog.val.get("%ax")), ("%mixf", prog.val.get("%mixf"))):
         if at:
             assert at[0] == "%residual", n
@@ -180,6 +186,9 @@ def replay(tag, pkg, L, T, ctx=CTX):
     init["%residual"] = np.concatenate([res, np.zeros(max(0, residual_bytes(pkg) - len(res)), np.uint8)])
     roots = sorted({v[0] for _, _, args in ls for v in args if isinstance(v, tuple)} | {"%h", "%y", "%residual"} | init.keys() - {"%metadata"})
     body, ty, total, ints, views = [], {}, 0, set(), {}
+    need = sum(arena if v == "%arena" else init[v].nbytes if v in init else w.at[prog.param[v]][2] if v in prog.param else prog.size[v] for v in roots) / 2 ** 30
+    if need > float(os.environ.get("MAX_GIB", "inf")):
+        sys.exit(f"{tag}: {len(ls)} launches want {need:.2f} GiB, MAX_GIB is {os.environ['MAX_GIB']}: not run")
     for v in roots:
         n = v[1:]
         data = init[v] if v in init else w.get(prog.param[v]) if v in prog.param else None
@@ -278,4 +287,4 @@ if __name__ == "__main__":
             print(f"layer {L} T{T} {c:5s} equal rows {(a[c] == b[c]).all(1).mean():.4f}")
         else:
             e = np.linalg.norm(a[c].astype(np.float64) - b[c]) / np.linalg.norm(a[c].astype(np.float64))
-            print(f"layer {L} T{T} {c:5s} rel {e:.2e} finite {np.isfinite(b[c]).all()} norm {np.linalg.norm(a[c]):.3g}")
+            print(f"layer {L} T{T} {c:5s} rel {e:.2e} finite {np.isfinite(b[c]).all()} norm {np.linalg.norm(a[c]):.3g} equal to the byte {a[c].tobytes() == b[c].tobytes()}")

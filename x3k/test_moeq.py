@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "ds4"))
 import gen_exl3  # noqa: E402
+import gen_gmv3  # noqa: E402
 import exl3  # noqa: E402
 import gen_moeq as mq  # noqa: E402
 
@@ -82,7 +83,7 @@ def plan(idx):
         for j in range(0, len(u), mq.TILE):
             m, s0 = len(u[j:j + mq.TILE]), at + j
             st = s0 // mq.STRIP
-            c = next(c for c in range(mq.NC) if m <= mq.CLASSES[c][0])
+            c = next(c for c in range(len(u) > mq.TILE, mq.NC) if m <= mq.CLASSES[c][0])
             tiles.append((st * mq.NC + c, e, s0 - st * mq.STRIP, m))
             inv[u[j:j + m]] = st << 16 | (s0 - st * mq.STRIP + np.arange(m))
         rows[at:at + len(u)] = u
@@ -156,7 +157,7 @@ def test(layer, T, NE):
     d = WORK / f"l{layer}_t{T}"
     c = build(d, T, data)
     tail = "".join(f'  check.file.write.npy value(%{k}) path("{k}.npy") mode(always) : {c.ty["%" + k]}\n' for k in ("y", "mqp", "mqi", "mqt"))
-    (d / "t.loom").write_text(gen_exl3.target() + mq.library() + c.text("moeq", [ln for _, ln in c.lines], tail))
+    (d / "t.loom").write_text(gen_exl3.target() + gen_exl3.target64() + gen_gmv3.hash_fn() + mq.library() + c.text("moeq", [ln for _, ln in c.lines], tail))
     ys = []
     for _ in range(3):
         r = subprocess.run([str(LOOM / "loom-test"), str(d / "t.loom"), "--device=amdgpu", f"--file-output-root={d / 'out'}"], capture_output=True, text=True, cwd=d)
@@ -184,7 +185,7 @@ def bench(T):
                 svh2=np.ones((mq.E + 1, mq.H), np.float16), mqt=tv, mqr=rows, mqi=inv, mqp=pl)
     d = WORK / f"bench_t{T}"
     c = build(d, T, data)
-    src, names = gen_exl3.target() + mq.library(), []
+    src, names = gen_exl3.target() + gen_exl3.target64() + gen_gmv3.hash_fn() + mq.library(), []
     for i, (kern, ln) in enumerate(c.lines):
         names.append((f"b{i}", kern))
         src += c.text(f"b{i}", [ln]) + f"check.benchmark<@b{i}> @bm_b{i}\n"

@@ -480,7 +480,7 @@ def ahead_epoch(issue):
     return stage, reads, end
 
 
-def patch_control(control, lay):
+def patch_control(control, lay, vision=False):
     ahead = lay.drafted and AHEAD
     if lay.drafted and gen_ds4.TAIL_ONCE:
         old = "  view.store %flag_value, %flag_view[0] : i32, view<1xi32>\n"
@@ -495,6 +495,10 @@ def patch_control(control, lay):
         control = sub1(control, "func.def public @encode_epoch(", gate_tail() + "func.def public @encode_epoch(", "encode_epoch")
     if ahead:
         control = ahead_control(control)
+    if vision:
+        sys.path.insert(0, str(HERE / "vision"))
+        import deepseek
+        control = deepseek.media_epoch(control, ENCODE_ARGS)
     control = DECLS + control.replace("hal.buffer", "ptr<@HalBuffer>")
     if lay.drafted:
         for name, want in (("header", 2), ("sampling_header", 1)):
@@ -608,7 +612,7 @@ def main(pkg, tokenizer):
     (p / "llm.loom").write_text(patch_llm(llm, tm.nbytes, ipad, lay.drafted and AHEAD))
     (p / "storage.loom").write_text(patch_storage((p / "storage.loom").read_text(), lay))
     (p / "prepare.loom").write_text(patch_prepare((p / "prepare.loom").read_text(), lay))
-    (p / "control.loom").write_text(patch_control(control, lay))
+    (p / "control.loom").write_text(patch_control(control, lay, (p / "vision_control.loom").exists()))
     for n in ("service.loom", "vision_control.loom"):
         if (p / n).exists():
             (p / n).write_text(DECLS + (p / n).read_text().replace("hal.buffer", "ptr<@HalBuffer>"))
