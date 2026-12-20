@@ -194,3 +194,47 @@ earlier finding "full-rate multiply in the prefill GEMMs: 20% slower" measured t
 - Raw read speed of the chip (512 MB, nothing else): 4 bytes a lane and load 209 GB/s, 8 bytes 215, 16 bytes 234 to 239.
 - Served, both changes, two fresh servers each, replies identical: sparkDash prefill +1.2 to 1.4% (1,422 / 1,413 / 1,407 / 1,384 at 4K to 32K), real text +1.7 to 4.7%;
   decode x1 +1 to 2%, x2 unchanged, x3 51.1 -> 52.2, x4 61.9 -> 63.6.
+
+## What a small step spends its time on (2026-12-20)
+
+Profile of the served model, two streams (`--device_profiling_mode=dispatch-events`): dense reads 23.2 ms (347 launches), routed experts 17.5 (80), all other kernels
+8.6 (1,795: hyper-connections 2.3, attention 1.5, router 1.4). An empty launch costs 0.66 us in line, 0.16 in `command.concurrent`: ~1 ms a step.
+- **Done**: the shared expert beside the routed ones (`command.concurrent`, %ysh added after both): x2 41.5 -> 42.5, x3 52.3 -> 53.4, x4 63.4 -> 64.9 tok/s
+  (with the experts' third read-ahead step), replies identical. Kernels of small steps that do not depend on each other are still in line elsewhere.
+- **The trellis loops are compute-bound from about 4 rows on.** wq_b, weights from memory against weights in the 32 MB cache: 1 row 136 / 82 us, 2 rows 136 / 103,
+  4 rows 147 / 148. So the memory limit (239 GB/s) is not the limit of a 4-row step: fewer instructions a weight are (36 for 8 weights and 4 a row).
+- No gain: reading the next weights into the cache beside kernels that leave the memory idle (halo-box/strix-llama.cpp's idea; branch fetch-ahead): 1 to 3% slower in each of
+  three places. The cache itself is fast (8 to 32 MB again and again: ~950 GB/s, 40 MB: 243).
+- No gain expected: another order of the expert weights. Their access pattern alone (384-byte pieces) reads at 215 GB/s, row by row 220 to 240.
+
+## Copies in read-ahead loops, and the prefill around the GEMMs (2026-12-20, evening)
+
+- **Done**: `pipeline(2) unroll(2)` in the routed experts' small-step loops. Without unrolling, 16 to 27% of the loop's vector instructions were copies from one read-ahead
+  step to the next, and a copy of a value still being loaded waits for it (`s_waitcnt vmcnt(0)` every step). Kernels 7% (1 row: 3%), served x2 42.4 -> 43.8, x3 53.4 -> 54.5,
+  x4 64.9 -> 66.3 tok/s, replies identical. Dense loops: only wq_b and the wo_a slices gain (2 to 5%); short loops lose up to 20%.
+- **Done**: 256 x 128 tiles for every matrix (wq_b 36.4 -> 40.6 TFLOPS), the eight wo_a slices side by side (32 workgroups each, 40 compute units), the expert classes of a
+  stage side by side: prefill at 8K 1,359 -> 1,384 tok/s (medians of 12 prompts, two passes), replies identical.
+- One scalar address a K stage in the GEMMs: 18% fewer vector instructions, 1.4 to 2% in isolation, nothing measurable served (kept).
+- No gain: the dots of hc_*_fn in a kernel of their own that reads fn once for eight tokens. The boundary fell from 192 to 147 ms, the new kernel took 93, and replies change.
+  The boundary is bound by reading and writing the streams, not by fn.
+- Profile of a 5.2K prefill, 3.96 s of kernel time: dense GEMMs 35%, expert GEMMs 32%, attention 11%, hyper-connections 7%, the rest 15%. No idle time between kernels.
+- One prefill run scatters by 2%. Compare builds alternating (A B A B), each with the median of 12 different prompts.
+
+## Measured ceilings (2026-12-20, night)
+
+- Prefill GEMM, 256 x 128, 1,024 rows (wq_b / wo_b): 40.7 / 42.6 TFLOPS; without the unpacking 45.6 / 48.7; without reading weights or inputs either 45.8 / 49.3.
+  Peak 57. So with free weights, and every other kernel at zero time, this kernel design gives at most 86% of the peak.
+- The largest expert class holds 76 to 81% of the routed rows, its tiles are 88 to 92% full and it does ~37 TFLOPS of useful work. 47 to 63% of the rows belong to experts
+  with 192 rows or more: a 256-row class is worth perhaps 1 to 1.5% of the prefill (estimate, not built).
+- Decode, two streams: 90% of the memory limit is a step of 34 ms. Dense reads at the raw read speed (19.7 ms) and experts at their unpack-only speed (13.4 ms)
+  already take 33; the small kernels take 8.6 more today. All three together: ~42 ms, 48 tok/s, 74%.
+
+## Small steps: independent launches side by side (2026-12-20, night)
+
+- **Done**: the mixing weights (`ds4_hc_dots_c4` + `ds4_hc_sinkhorn_wc4`, 19.6 us, twice a layer) beside the attention and the experts: they are read only after them,
+  and nothing in those blocks writes %x (checked over all 318 blocks of the program). +1 to 1.5%.
+- **Done**: wq_a beside wkv and its norm / rope / fp8 (scratch on the experts' %mxr2 / %mp1). +0.4%.
+- Release candidate against the fifth release, alternating, medians of 8 (decode) and 2 x 12 prompts (prefill): x1 30.3 -> 31.8, x2 41.5 -> 44.7, x3 52.3 -> 55.4,
+  x4 63.7 -> 67.2 tok/s; prefill 8K 1,356 -> 1,377. 48 of 48 greedy replies identical (code, math, seven languages, prompts up to 60,000 characters),
+  the fifth release against itself also 48 of 48.
+- Left: attention of small steps fills 8 workgroups (2 rows x 4 head groups) of 40 compute units; a split over keys would change the sum order.

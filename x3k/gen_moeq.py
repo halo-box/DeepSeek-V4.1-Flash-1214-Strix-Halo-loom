@@ -408,9 +408,8 @@ def _loop(st, r, bm, bn, wr, wc):
 {dstore}    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     %step_nr = index.add %step, %c1 : index %step_n = index.min %step_nr, %k_last : index
     %kn_origin = index.mul %step_n, %c64 : index %xn_colr = index.add %kn_origin, %xs_col : index %xn_col = index.assume %xn_colr [range(%xn_colr, 0, {k - vl})] : index
-    %ktn4 = index.mul %step_n, %c4 : index %ktn = index.add %ktn4, %ktl : index
     %xhn = vector.load %x_view[%xg_row, %xn_col] : {xview} -> {xt}
-{xg.dec_load(r, bn, sfx, "%wbase", "%nbw", kt="%ktn", tag="n")}    {", ".join(f"%am{a}" for a in accn)} = scf.if %slab_live -> ({ty}) {{
+{xg.dec_next(r, bn, sfx, "%nbw", "%blob", "%o0")}    {", ".join(f"%am{a}" for a in accn)} = scf.if %slab_live -> ({ty}) {{
 {full}    }} else {{
       scf.yield {", ".join(f"%a{a}" for a in accn)} : {ty}
     }}
@@ -555,19 +554,23 @@ def library():
     return grids() + sort() + rot() + act() + out() + "".join(gemm(st, c) if c else small(st) for st in ST for c in range(NC))
 
 
-def launches(launch, grid, w, strips, x="%h", idx="%ridx", wts="%rwts", y="%y", a="%mqa", b="%mqb"):
+def launches(launch, grid, w, strips, x="%h", idx="%ridx", wts="%rwts", y="%y", a="%mqa", b="%mqb", emit=lambda line: None):
     """The routed experts of one layer, y = sum of the kept experts. launch(kernel, grid, args) emits a launch; strips(body) calls
     body(strip SSA name, strip id for grid) per strip; grid(id) / grid(id, stage, class) give the SSA names of a strip's rows / tiles;
-    w: SSA names of the layer's packed weights."""
+    w: SSA names of the layer's packed weights. The classes of a stage write tiles of their own: emit puts them side by side."""
     T, R, V, P = "%mqt", "%mqr", "%mqi", "%mqp"
     launch("x3mq_sort", "%c1x", [idx, T, R, V, P, "%t"])
 
     def body(sv, s):
         launch("x3mq_rot", grid(s), [x, idx, R, P, w["suh13"], a, "%t", sv])
+        emit("  command.concurrent {")
         for c in range(NC):
             launch(f"x3mq_gu_c{c}", grid(s, "gu", c), [a, T, P, w["blob"], w["table"], b, sv])
+        emit("  }")
         launch("x3mq_act", grid(s), [b, idx, wts, R, P, w["svh13"], w["suh2"], a, "%t", sv])
+        emit("  command.concurrent {")
         for c in range(NC):
             launch(f"x3mq_dn_c{c}", grid(s, "dn", c), [a, T, P, w["blob"], w["table"], b, sv])
+        emit("  }")
         launch("x3mq_out", "%t", [b, idx, V, w["svh2"], y, "%t", sv])
     strips(body)

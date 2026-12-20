@@ -85,16 +85,24 @@ ln -sfn "$ENGRAM_DIR/model-00047-of-00048.safetensors" "$WORK_DIR/ds4-engram-1.s
 ln -sfn "$ENGRAM_DIR/model-00048-of-00048.safetensors" "$WORK_DIR/ds4-engram-14.safetensors"
 
 # ---------------------------------------------------------------- Loom package
-stamp="$(cat kit/*.py kit/draft/*.py kit/vision/*.py x3k/gen_*.py ds4/make_cfg.py ds4/chat/*.json ds4/chat/*.loom | sha256sum | cut -c1-16) $CONTEXT $PREFILL $DRAFT_DEPTH $ROWS $MAX_TOKENS $SERVED_NAME $LOOM_VERSION $LOOM_SKILLS_REF $VISION"
+stamp="$(cat kit/*.py kit/draft/*.py kit/vision/*.py x3k/gen_*.py ds4/make_cfg.py ds4/chat/*.json ds4/chat/*.loom | sha256sum | cut -c1-16) $CONTEXT $PREFILL $DRAFT_DEPTH $ROWS $MAX_TOKENS $PREFIX_CACHE $SERVED_NAME $LOOM_VERSION $LOOM_SKILLS_REF $VISION"
 if [[ "${FORCE_BUILD:-0}" == 1 || ! -f "$BUILD_DIR/pkg/model.json" || "$(cat "$BUILD_DIR/.stamp" 2>/dev/null)" != "$stamp" ]]; then
   say "building the Loom package (context $CONTEXT, prefill $PREFILL; a few minutes)"
   mkdir -p "$BUILD_DIR" "$LOG_DIR"
   DS4_VISION="$VISION" DS4_DSPARK=1 "$PY" ds4/make_cfg.py "$BUILD_DIR/cfg.json" --context "$CONTEXT"
   rm -rf "$BUILD_DIR/pkg"
-  ahead=1; [[ "$DRAFT_DEPTH" == 0 ]] && ahead=0
-  DS4_ENGRAM_AHEAD="$ahead" LOOM_RDNA4=0 LOOM_KB_ROOT="$LOOM_SKILLS_DIR/skills/loom-kb" PATH="$LOOM_BIN:$PATH" "$PY" kit/build.py "$BUILD_DIR/cfg.json" "$BUILD_DIR/pkg" \
+  # reading the next chunk's Engram rows ahead (DS4_ENGRAM_AHEAD=1) is 1 to 4% faster on cold long prompts, but shared prompt starts end 4,096 tokens earlier
+  DS4_ENGRAM_AHEAD=0 LOOM_RDNA4=0 LOOM_KB_ROOT="$LOOM_SKILLS_DIR/skills/loom-kb" PATH="$LOOM_BIN:$PATH" "$PY" kit/build.py "$BUILD_DIR/cfg.json" "$BUILD_DIR/pkg" \
     --tokenizer ref/tokenizer.json --context "$CONTEXT" --pool "$CONTEXT" --memory-gib 400 --prefill "$PREFILL" --rows "$ROWS" --max-tokens "$MAX_TOKENS" \
     --draft dflash --draft-depth "$DRAFT_DEPTH" --model-id "$SERVED_NAME" > "$LOG_DIR/build.log" 2>&1 || { tail -30 "$LOG_DIR/build.log"; die "build failed (log: $LOG_DIR/build.log)"; }
+  "$PY" - "$BUILD_DIR/pkg/model.json" "$PREFIX_CACHE" << 'EOS'
+import json, sys
+path, places = sys.argv[1], int(sys.argv[2])
+card = json.load(open(path))
+for preset in card["presets"].values():
+    preset["execution"]["prefix_cache_capacity"] = places
+json.dump(card, open(path, "w"), indent=2)
+EOS
   echo "$stamp" > "$BUILD_DIR/.stamp"
 fi
 say "ready: $BUILD_DIR/pkg"

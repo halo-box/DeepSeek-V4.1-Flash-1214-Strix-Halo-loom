@@ -113,6 +113,9 @@ def _rows(n, tk, tn, splits, rates, m):
 """
 
 
+UNROLLED = {(32768, 1280), (1024, 4096)}   # 2 to 5% faster unrolled; the other shapes are slower
+
+
 def mv(n, k, splits, rates=DENSE, mb=MB, live=False):
     """grid (n/128, ceil(t/mb), splits); tokens mb b .. mb b + mb - 1 (clamped to t - 1, stores guarded). mb 8 (name _b8): one weight pass
     for 5 to 8 tokens. A block computes 1, 2, 4 or 8 rows, whatever covers the last live one (live, name _lv: %info word 2; else t)."""
@@ -170,7 +173,7 @@ def mv(n, k, splits, rates=DENSE, mb=MB, live=False):
 {pick}  kernel.return
 }}
 """
-    return _head(name, [("xr", "buffer"), ("w", "buffer"), ("part", "buffer"), ("t", "index"), ("k2", "index")] + ([("info", "buffer")] if live else []), grid) + body
+    return _head(name, [("xr", "buffer"), ("w", "buffer"), ("part", "buffer"), ("t", "index"), ("k2", "index")] + ([("info", "buffer")] if live else []), grid) + (body.replace("pipeline(%c2)", "pipeline(%c2) unroll(%c2)") if (n, k) in UNROLLED else body)
 
 
 def epi(n, splits, half=False):

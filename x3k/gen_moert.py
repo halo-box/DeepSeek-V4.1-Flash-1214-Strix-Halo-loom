@@ -126,7 +126,7 @@ def gmv(stage, splits, rates=g3.RATES, shared=True):
     pair = "%pairj" if stage == "gu" else "%job"
     colsel = ("  %wsel = index.rem %job, %c2 : index\n  %col_off = index.mul %wsel, %c2 : index %col_k2 = index.add %col_off, %c1 : index\n"
               if stage == "gu" else "  %col_off = index.constant 4 : index %col_k2 = index.constant 5 : index\n")
-    loops = [(r, g3._loop(r, tk, tn, JMAX, 1, "      ", f16x=True)) for r in rates]
+    loops = [(r, g3._loop(r, tk, tn, JMAX, 1, "      ", f16x=True).replace("pipeline(%c2)", "pipeline(%c2) unroll(%c2)")) for r in rates]
     tys = "vector<4xf32>, vector<4xf32>"
 
     def names(r):

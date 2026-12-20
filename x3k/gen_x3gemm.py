@@ -108,6 +108,17 @@ def dec_load(k2, tn, sfx="", base="", bound="%nwords", kt="%kt", tag="", ind="  
     return "".join(out)
 
 
+def dec_next(k2, tn, sfx="", bound="%nwords", buf="%w", origin="%word0", ind="    "):
+    """dec_load for K stage %step_n, tag n: the words dec_load(..., tag="p") read before the loop, moved on by whole stages. One scalar
+    address a stage: per-lane 64-bit addresses were a fifth of the loop's instructions. origin: the byte offset %bw starts at."""
+    out = [f"{ind}%tile_row{sfx} = index.mul %tn, %ctw{sfx} : index %stage_words{sfx} = index.mul %tile_row{sfx}, %step_n : index\n"
+           f"{ind}%stage_16{sfx} = index.constant 16 : offset %stage_off{sfx} = index.scale %stage_words{sfx}, %stage_16{sfx} : index, offset -> offset\n"
+           f"{ind}%stage_at{sfx} = index.add {origin}, %stage_off{sfx} : offset %bwn{sfx} = buffer.view {buf}[%stage_at{sfx}] : buffer -> view<[{bound}]xi32>\n"]
+    for i in range(tn // 32):
+        out.append(ind + " ".join(f"%w{v}_{i}{sfx}n = view.load %bwn{sfx}[%aw{v}_{i}{sfx}p] : view<[{bound}]xi32> -> i32" for v in range(3)) + "\n")
+    return "".join(out)
+
+
 def dec_store(k2, tn, sfx="", tag="", ind="    "):
     """Decode of the words dec_load(..., tag) loaded into %w_stage_i32 (the [n][k] f16 stage as f16 pairs: n rows
     %ntl{i} * 16 .., k pairs %kh0 / %kh2 ..)."""
@@ -258,11 +269,9 @@ kernel.def target(@x3_w32) export("{nm}") @{nm}(%rows: index, %n: index) {{
 
 
 def big_tile(n, k):
-    """(bm, bn) of the big-tile GEMM for a k -> n linear, None when n is not a multiple of 128. Measured at 2048 rows:
-    128 x 256 wins on wq_b (1280 -> 32768) and the wo_a slices (4096 -> 1024), 256 x 128 everywhere else."""
-    if n % 128:
-        return None
-    return (128, 256) if (n, k) in ((32768, 1280), (1024, 4096)) else (256, 128)
+    """(bm, bn) of the big-tile GEMM for a k -> n linear, None when n is not a multiple of 128. Measured at 256 to 2048 rows:
+    256 x 128 is as fast as 128 x 256 on the wo_a slices and 10% faster everywhere else."""
+    return None if n % 128 else (256, 128)
 
 
 def big_name(k2, bm=256, bn=128):
@@ -390,7 +399,8 @@ kernel.def target(@x3_w32) export("{nm}") @{nm}(%rows: index, %n: index) {{
   %tn = index.div %n, %c16 : index
   %tiles = index.mul %tk, %tn : index
 {lane_consts(k2)}  %nwords = index.mul %tiles, %ctw : index
-  %bw = buffer.view %w[%o0] : buffer -> view<[%nwords]xi32>
+  %word0 = index.constant 0 : offset
+  %bw = buffer.view %w[%word0] : buffer -> view<[%nwords]xi32>
   %k_steps = index.div %k, %c64 : index
   %k_last = index.sub %k_steps, %c1 : index
   %c31 = index.constant 31 : index %k_lim31 = index.sub %k, %c31 : index
@@ -402,8 +412,7 @@ kernel.def target(@x3_w32) export("{nm}") @{nm}(%rows: index, %n: index) {{
     %step_nr = index.add %step, %c1 : index %step_n = index.min %step_nr, %k_last : index
     %kn_origin = index.mul %step_n, %c64 : index %xn_colr = index.add %kn_origin, %xs_col : index
     %xn_col = index.assume %xn_colr [lt(%xn_colr, %k_lim31)] : index
-    %ktn4 = index.mul %step_n, %c4 : index %ktn = index.add %ktn4, %ktl : index
-{xload("n", "%xn_col")}{dec_load(k2, bn, kt="%ktn", tag="n")}{"".join(mma)}    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+{xload("n", "%xn_col")}{dec_next(k2, bn)}{"".join(mma)}    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     scf.yield {", ".join([cur[a] for a in accn] + [f"%xl{j}n" for j in range(xr)] + [f"%w{v}_{i}n" for i in range(nt) for v in range(3)])} : {tys}
   }}
   %slab_end = index.add %row_origin, %wave_row : index
@@ -420,10 +429,9 @@ def gemm_big_grp(k2, bm=256, bn=128):
     nm = big_name(k2, bm, bn)
     s = gemm_big(k2, bm, bn).replace(f'"{nm}"', f'"{nm}_grp"').replace(f"@{nm}(", f"@{nm}_grp(")
     for old, new in (("%y_arg: buffer) {", "%y_arg: buffer, %grp_arg: index) {"),
-                     ("  %bw = buffer.view %w[%o0] : buffer -> view<[%nwords]xi32>",
+                     ("  %word0 = index.constant 0 : offset\n",
                       "  %grp = index.assume %grp_arg [range(%grp_arg, 0, 63)] : index %grpw = index.mul %grp, %nwords : index\n"
-                      "  %grpb = index.constant 4 : offset %grpo = index.scale %grpw, %grpb : index, offset -> offset\n"
-                      "  %bw = buffer.view %w[%grpo] : buffer -> view<[%nwords]xi32>")):
+                      "  %grpb = index.constant 4 : offset %word0 = index.scale %grpw, %grpb : index, offset -> offset\n")):
         assert s.count(old) == 1, old
         s = s.replace(old, new)
     return s

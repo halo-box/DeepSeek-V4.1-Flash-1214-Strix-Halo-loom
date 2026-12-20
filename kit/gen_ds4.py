@@ -66,16 +66,17 @@ PHASES = {"attn": LINEAR + [("qa", 1280 * 4, 0, 0), ("qr", 1280 * 4, 0, 0), ("kv
           "experts": [("mqa", 0, 0, MOE_ROWB), ("mqb", 0, 0, MOE_ROWB), ("mqt", 0, 0, 1024 * 16), ("mqr", 0, 0, 65536 * 4), ("mqi", 6 * 4, 0, 0), ("mqp", 0, 0, 256)],
           "shared": LINEAR + [("shg", 0, 2304 * 4, 0), ("shu", 0, 2304 * 4, 0), ("sha", 0, 2304 * 4, 0)],
           "tail": [("tx", 4 * 5120 * 4, 0, 0), ("tmix", 32 * 4, 0, 0), ("th", 5120 * 4, 0, 0)]}
+SLICE_ROW = 1024 * 2   # bytes a strip row of a wo_a slice's partials
 ALIAS = {"iq": ("aq", 4096 * 4)}                        # prefill: the indexer's queries (bytes a row) are dead before the wide chain starts
 SMALL = [("qa", 1280 * 4), ("qr", 1280 * 4), ("kvr", 512 * 4), ("kv", 512 * 4), ("kraw", 512 * 4), ("sraw", 512 * 4), ("lat", 512 * 4), ("sel", 512 * 4),
          ("ya", 8192 * 4), ("xr", 8 * 4096 * 4), ("part", 4 * 32768 * 4), ("mixa", 32 * 4), ("hdots", 4 * 32 * 4), ("rsc", 384 * 4), ("mixid", 32 * 4),
          ("ridx", 6 * 4), ("rwts", 6 * 4), ("emb", 6144 * 4), ("ikr", 128 * 4), ("ik", 128 * 4), ("iq", 4096 * 4), ("iw", 32 * 4), ("mxr", 2 * 7 * 5120 * 4),
-         ("mp1", 4 * 2 * 7 * 2304 * 4), ("mxr2", 7 * 2304 * 4), ("mp2", 2 * 7 * 5120 * 4), ("shg", 2304 * 4), ("shu", 2304 * 4), ("sha", 2304 * 4), ("mgr", 6 * 6 * 4)]
+         ("mp1", 4 * 2 * 7 * 2304 * 4), ("mxr2", 7 * 2304 * 4), ("mp2", 2 * 7 * 5120 * 4), ("shg", 2304 * 4), ("shu", 2304 * 4), ("sha", 2304 * 4), ("mgr", 6 * 6 * 4), ("ysh", 5120 * 4)]
 SCORE_BYTES = 64 << 20   # packed KV: the score keys of a strip of index rows in the decode shapes; one row of 1,048,576 entries is 4 MiB
 if PACKED:               # the candidate blocks of layer 20's rows, which layers 24 .. 36 rank
     KEPT.append(("cand", 2048 * 4, 0, 0))
     SMALL.append(("cand", 2048 * 4))
-SMALL_ALIAS = {"aq": "mxr", "ao": "mp2", "ekv": "mp1"}    # t < 64: attention / Engram scratch on the experts' buffers
+SMALL_ALIAS = {"aq": "mxr", "ao": "mp2", "ekv": "mp1", "xk": "mxr2", "pk": "mp1"}    # t < 64: attention / Engram scratch on the experts' buffers
 
 
 def resident_bytes(cfg):
@@ -173,6 +174,11 @@ def scratch_lines():
         assert 8192 // AT * row <= sum(e[2] for e in attn[[e[0] for e in attn].index(host):]), n
         out.append(f"  %sc_{n}r = index.constant {row} : index %sc_{n}z = index.mul %t64, %sc_{n}r : index")
         at["big"][n], size["big"][n] = at["big"][host], f"%sc_{n}z"
+    for g in range(8):   # prefill: the wo_a partials lie over the queries, dead once the attention has run
+        assert 8 * SLICE_ROW <= next(e[2] for e in PHASES["attn"] if e[0] == "aq")
+        out.append(f"  %sc_wp{g}r = index.constant {SLICE_ROW} : index %sc_wp{g}z = index.mul %sc_s, %sc_wp{g}r : index %sc_wp{g}k = index.constant {g} : index "
+                   f"%sc_wp{g}a = index.madd %sc_wp{g}z, %sc_wp{g}k, {at['big']['aq']} : index")
+        at["big"][f"wp{g}"], size["big"][f"wp{g}"] = f"%sc_wp{g}a", f"%sc_wp{g}z"
     out.append(f"  %ov_i = scf.select %gbig, {top}, {end} : index %ov_1 = index.constant 1 : offset %ov_sz = index.scale %ov_i, %ov_1 : index, offset -> offset")
     out.append(f"  %ov_at = index.constant {scratch_place()[0]} : offset")
     for n in scratch_names():
@@ -189,7 +195,7 @@ def view_names():
 
 
 def scratch_names():
-    return sorted({e[0] for ph in (KEPT, *PHASES.values()) for e in ph} | {n for n, _ in SMALL} | set(ALIAS) | set(SMALL_ALIAS) | ({"scr"} if PACKED else set()))
+    return sorted({e[0] for ph in (KEPT, *PHASES.values()) for e in ph} | {n for n, _ in SMALL} | set(ALIAS) | set(SMALL_ALIAS) | {f"wp{g}" for g in range(8)} | ({"scr"} if PACKED else set()))
 
 
 def typed(line):
@@ -356,11 +362,24 @@ def program_parts(gl):
             launch(c, "ds4_hc_pre", "%t", ["%x", first_pre, W(p + ".attn_norm.weight"), "%h", "%t"])
         sink("attn", "%mixa", "")
         c.emit("  } else {")
-        launch(c, "ds4_hc_dots_c4", "%t", ["%x", W(p + ".hc_attn_fn"), "%hdots", "%t"])
-        sink("attn", "%mixa", "c4")
         launch(c, "ds4_hc_pre", "%t", ["%x", first_pre, W(p + ".attn_norm.weight"), "%h", "%t"])
         c.emit("  }")
+
+        def mixing(half, mix):
+            """Small steps: a half's mixing weights, read only after it: beside it, %x stays as it is until then."""
+            c.emit("  command.serial {")
+            launch(c, "ds4_hc_dots_c4", "%t", ["%x", W(f"{p}.hc_{half}_fn"), "%hdots", "%t"])
+            sink(half, mix, "c4")
+            c.emit("  }")
+        c.emit("  command.concurrent {")
+        c.emit("  command.serial {")
         ds4_block.attention(c, i, compress)
+        c.emit("  }")
+        c.emit("  scf.if %gbig {")
+        c.emit("  } else {")
+        mixing("attn", "%mixa")
+        c.emit("  }")
+        c.emit("  }")
         held = i < DECODER   # prefill keeps the streams in bf16 from one boundary to the next
         fin = "b" if held and i not in (0, 1, 14, *after_taps) else "f"
         c.emit("  scf.if %gbig {")
@@ -369,39 +388,21 @@ def program_parts(gl):
         launch(c, "ds4_router_scores_mm", "%t", ["%h", W(p + ".ffn.gate.weight"), "%rsc", "%t"])
         c.emit("  } else {")
         launch(c, "ds4_hc_post", "%t", ["%x", "%y", "%mixa", "%t"])
-        launch(c, "ds4_hc_dots_c4", "%t", ["%x", W(p + ".hc_ffn_fn"), "%hdots", "%t"])
-        sink("ffn", "%mixf", "c4")
         launch(c, "ds4_hc_pre", "%t", ["%x", "%mixa", W(p + ".ffn_norm.weight"), "%h", "%t"])
-        launch(c, "ds4_router_scores", "%t", ["%h", W(p + ".ffn.gate.weight"), "%rsc", "%t"])
         c.emit("  }")
-        if VISION:
-            launch(c, "ds4_router_select_vl", "%t", ["%rsc", W(p + ".ffn.gate.bias"), W(p + ".ffn.gate.bias_vl"), "%tokens", "%ridx", "%rwts", "%t"])
-        else:
-            launch(c, "ds4_router_select_w", "%t", ["%rsc", W(p + ".ffn.gate.bias"), "%ridx", "%rwts", "%t"])
-        launch(c, "ds4_route_mask", "%t", ["%ridx", "%info", "%t"])
+
+        def select():
+            if VISION:
+                launch(c, "ds4_router_select_vl", "%t", ["%rsc", W(p + ".ffn.gate.bias"), W(p + ".ffn.gate.bias_vl"), "%tokens", "%ridx", "%rwts", "%t"])
+            else:
+                launch(c, "ds4_router_select_w", "%t", ["%rsc", W(p + ".ffn.gate.bias"), "%ridx", "%rwts", "%t"])
+            launch(c, "ds4_route_mask", "%t", ["%ridx", "%info", "%t"])
+
+        def route():
+            launch(c, "ds4_router_scores", "%t", ["%h", W(p + ".ffn.gate.weight"), "%rsc", "%t"])
+            select()
         m = f"ds4.moe.{i}"
-        c.emit("  scf.if %gbig {")
-        gen_moeq.launches(lambda *a: launch(c, *a), lambda k, st="", q="": f"%mg{k}{st}{q}", {k: W(f"{m}.{k}") for k in ("suh13", "svh13", "suh2", "svh2", "blob", "table")},
-                          lambda body: moe_strips(c, body))
         se = f"{p}.ffn.shared_experts"
-        sh = [W(f"{se}.{wn}.{part}") for wn in ("w1", "w2", "w3") for part in ("trellis", "suh", "svh")]
-        c.emit("  } else {")
-        c.emit("  scf.if %gone {")
-        launch(c, "x3mr_rot13", "%t", ["%h", "%ridx", W(m + ".suh13"), "%mxr", "%t"])
-        launch(c, "x3mr_gmv64s_gu_s4", "%t", ["%mxr", "%ridx", W(m + ".blob"), W(m + ".table"), "%mp1", "%t"])
-        launch(c, "x3mr_act_s4", "%t", ["%mp1", "%ridx", "%rwts", W(m + ".svh13"), W(m + ".suh2"), "%mxr2", "%t"])
-        launch(c, "x3mr_gmv64s_dn_s2", "%t", ["%mxr2", "%ridx", W(m + ".blob"), W(m + ".table"), "%mp2", "%t"])
-        launch(c, "x3mr_out_s2", "%t", ["%mp2", "%ridx", W(m + ".svh2"), "%y", "%t"])
-        launch(c, "ds4_touch9", "%t", sh + ["%t"])
-        c.emit("  } else {")
-        launch(c, "x3mr_rot13_ns_q", "%t", ["%h", "%ridx", W(m + ".suh13"), "%mxr", "%t"])
-        launch(c, "x3ms_group", "%t", ["%ridx", "%mgr", "%t"])
-        launch(c, "x3ms_gmv_gu_s4", "%t", ["%mxr", "%mgr", W(m + ".blob"), W(m + ".table"), "%mp1", "%t"])
-        launch(c, "x3mr_act_ns_q_s4", "%t", ["%mp1", "%ridx", "%rwts", W(m + ".svh13"), W(m + ".suh2"), "%mxr2", "%t"])
-        launch(c, "x3ms_gmv_dn_s2", "%t", ["%mxr2", "%mgr", W(m + ".blob"), W(m + ".table"), "%mp2", "%t"])
-        launch(c, "x3mr_out_ns_s2", "%t", ["%mp2", "%ridx", W(m + ".svh2"), "%y", "%t"])
-        c.emit("  }")
-        c.emit("  }")
 
         def shared_strip():
             c.linear_strip(se + ".w1", "%h", 5120, 2304, "%shg", ("%c5120x", "%c0x"))
@@ -409,14 +410,46 @@ def program_parts(gl):
             launch(c, "ds4_swiglu", "%gs", ["%shg", "%shu", "%sha", "%ts"])
             c.linear_strip(se + ".w2", "%sha", 2304, 5120, "%y", None, ("%c5120x", "%c0x"), "%c1x")
         c.emit("  scf.if %gbig {")
+        select()
+        gen_moeq.launches(lambda *a: launch(c, *a), lambda k, st="", q="": f"%mg{k}{st}{q}", {k: W(f"{m}.{k}") for k in ("suh13", "svh13", "suh2", "svh2", "blob", "table")},
+                          lambda body: moe_strips(c, body), emit=c.emit)
         c.strips({}, shared_strip)
+        sh = [W(f"{se}.{wn}.{part}") for wn in ("w1", "w2", "w3") for part in ("trellis", "suh", "svh")]
         c.emit("  } else {")
         c.emit("  scf.if %gone {")
+        c.emit("  command.concurrent {")
+        mixing("ffn", "%mixf")
+        c.emit("  command.serial {")
+        route()
+        launch(c, "x3mr_rot13", "%t", ["%h", "%ridx", W(m + ".suh13"), "%mxr", "%t"])
+        launch(c, "x3mr_gmv64s_gu_s4", "%t", ["%mxr", "%ridx", W(m + ".blob"), W(m + ".table"), "%mp1", "%t"])
+        launch(c, "x3mr_act_s4", "%t", ["%mp1", "%ridx", "%rwts", W(m + ".svh13"), W(m + ".suh2"), "%mxr2", "%t"])
+        launch(c, "x3mr_gmv64s_dn_s2", "%t", ["%mxr2", "%ridx", W(m + ".blob"), W(m + ".table"), "%mp2", "%t"])
+        launch(c, "x3mr_out_s2", "%t", ["%mp2", "%ridx", W(m + ".svh2"), "%y", "%t"])
+        launch(c, "ds4_touch9", "%t", sh + ["%t"])
+        c.emit("  }")
+        c.emit("  }")
         c.emit("  } else {")
+        # the routed experts (compute) beside the shared one (memory): they share no scratch, %y and %ysh are added after both
+        c.emit("  command.concurrent {")
+        mixing("ffn", "%mixf")
+        c.emit("  command.serial {")
+        route()
+        launch(c, "x3mr_rot13_ns_q", "%t", ["%h", "%ridx", W(m + ".suh13"), "%mxr", "%t"])
+        launch(c, "x3ms_group", "%t", ["%ridx", "%mgr", "%t"])
+        launch(c, "x3ms_gmv_gu_s4", "%t", ["%mxr", "%mgr", W(m + ".blob"), W(m + ".table"), "%mp1", "%t"])
+        launch(c, "x3mr_act_ns_q_s4", "%t", ["%mp1", "%ridx", "%rwts", W(m + ".svh13"), W(m + ".suh2"), "%mxr2", "%t"])
+        launch(c, "x3ms_gmv_dn_s2", "%t", ["%mxr2", "%mgr", W(m + ".blob"), W(m + ".table"), "%mp2", "%t"])
+        launch(c, "x3mr_out_ns_s2", "%t", ["%mp2", "%ridx", W(m + ".svh2"), "%y", "%t"])
+        c.emit("  }")
+        c.emit("  command.serial {")
         c.linear(se + ".w1", "%h", 5120, 2304, "%shg", small=True)
         c.linear(se + ".w3", "%h", 5120, 2304, "%shu", small=True)
         launch(c, "ds4_swiglu", "%t", ["%shg", "%shu", "%sha", "%t"])
-        c.linear(se + ".w2", "%sha", 2304, 5120, "%y", acc="%c1x", small=True)
+        c.linear(se + ".w2", "%sha", 2304, 5120, "%ysh", small=True)
+        c.emit("  }")
+        c.emit("  }")
+        launch(c, "ds4_add", "%t", ["%y", "%ysh", "%t"])
         c.emit("  }")
         c.emit("  }")
         post = lambda: launch(c, "ds4_hc_post", "%t", ["%x", "%y", "%mixf", "%t"])

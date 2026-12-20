@@ -165,10 +165,15 @@ def _key_loop(sfx, key, limit, init):
                     f"    %se{e}x = vector.extract {cur}[{e}] : {V8} -> f32 %sc{e}x = scalar.mulf %se{e}x, %scale : f32 %sk{e}x = scf.select %kok{e}, %sc{e}x, %neg_big : f32\n")
     omma = []
     for c in range(8):
-        omma.append(f"    %os{c} = vector.mulf %a{c}, %alpha_v : {V8}\n"
-                    f"    %tc{c} = index.constant {KT * c} : index %vy{c} = vector.load %tdv[%tc{c}] : view<{KT * 8}xf16> -> vector<8xf16>\n" + _both(f"vy{c}", f"vk{c}")
+        omma.append(f"    %tc{c} = index.constant {KT * c} : index %vy{c} = vector.load %tdv[%tc{c}] : view<{KT * 8}xf16> -> vector<8xf16>\n" + _both(f"vy{c}", f"vk{c}")
                     + f"    %vl{c} = vector.fragment<lhs> %vk{c} shape [%c16, %c16] : {VH}\n"
                     f"    %n{c} = vector.mma %vl{c}, %pt, %os{c} : {VH}, {VH}, {V8}\n")
+    # the running output is rescaled only when a lane of the wave saw a new maximum: alpha is then exactly 1 elsewhere (exp(0)), and x * 1 = x
+    rescale = (f"    %grew = scalar.cmpf one, %alpha, %one_f : f32 %any_grew = kernel.subgroup.vote.any %grew : i1\n"
+               f"    {', '.join(f'%os{c}' for c in range(8))} = scf.if %any_grew -> ({', '.join([V8] * 8)}) {{\n"
+               + "".join(f"      %r{c} = vector.mulf %a{c}, %alpha_v : {V8}\n" for c in range(8))
+               + f"      scf.yield {', '.join(f'%r{c}' for c in range(8))} : {', '.join([V8] * 8)}\n    }} else {{\n"
+               f"      scf.yield {', '.join(f'%a{c}' for c in range(8))} : {', '.join([V8] * 8)}\n    }}\n")
     tys = ", ".join(["f32", "f32", VH] + [V8] * 8)
     m0, l0, a0 = init
     tstore = "".join(f"    %kx{j} = vector.extract %kc[{j}] : {VH} -> f16 view.store %kx{j}, %ktv[%lane, %kdc{j}, %wave] : f16, view<32x16x{KB}xf16, %tlay>\n"
@@ -183,7 +188,7 @@ def _key_loop(sfx, key, limit, init):
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     %kb16 = index.mul %kb, %c16 : index %kbase = index.add %kb16, %lhalf : index
 {"".join(ssum)}{"".join(mask)}    %sm = vector.from_elements {", ".join(f"%sk{e}x" for e in range(8))} : {V8}
-{_softmax()}{"".join(omma)}    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+{_softmax()}{rescale}{"".join(omma)}    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     scf.yield %m_new, %l_new, %kn, {", ".join(f"%n{c}" for c in range(8))} : {tys}
   }}
 """, res
@@ -310,7 +315,7 @@ def attn_px(ratio):
     body = _head(f"ds4_attn_px_r{ratio}", args, wg=512)
     return body + f"""  %c512 = index.constant 512 : index %c64 = index.constant 64 : index %c128 = index.constant {WIN} : index %cring = index.constant {RING} : index
   %c1024 = index.constant 1024 : index{f" {RING_STRIDE} = index.constant {RING_ROW} : index" if PACKED else ""} %c15 = index.constant 15 : index
-  %neg_big = scalar.constant -1.0e30 : f32 %scale = scalar.constant {HD ** -0.5!r} : f32 %zh = vector.splatf 0.0 : {VH}
+  %neg_big = scalar.constant -1.0e30 : f32 %one_f = scalar.constant 1.0 : f32 %scale = scalar.constant {HD ** -0.5!r} : f32 %zh = vector.splatf 0.0 : {VH}
   %cratio = index.constant {max(ratio, 1)} : index %crm1 = index.constant {max(ratio, 1) - 1} : index
 {count}  scf.if %live {{
   %row_r = index.cast %row32 : i32 to index %row = index.assume %row_r [range(%row_r, 0, 1023)] : index

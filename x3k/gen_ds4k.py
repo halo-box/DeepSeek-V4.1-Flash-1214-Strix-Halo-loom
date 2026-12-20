@@ -683,6 +683,15 @@ kernel.def target(@x3_w32) export("ds4_router_select_w") @ds4_router_select_w(%t
 """
 
 
+def add():
+    """ds4_add(t)(y f32 [t][H], s f32 [t][H], t): y += s."""
+    return _k("ds4_add", [("y", "buffer"), ("s", "buffer"), ("t", "index")], f"""  %yv = buffer.view %y[%o0] : buffer -> view<[%t]x{WG}x{H // WG}xf32> %sv = buffer.view %s[%o0] : buffer -> view<[%t]x{WG}x{H // WG}xf32>
+  %a = vector.load %yv[%tok, %li, %c0] : view<[%t]x{WG}x{H // WG}xf32> -> vector<{H // WG}xf32> %b = vector.load %sv[%tok, %li, %c0] : view<[%t]x{WG}x{H // WG}xf32> -> vector<{H // WG}xf32>
+  %r = vector.addf %a, %b : vector<{H // WG}xf32>
+  vector.store %r, %yv[%tok, %li, %c0] : vector<{H // WG}xf32>, view<[%t]x{WG}x{H // WG}xf32>
+""")
+
+
 def swiglu():
     """Shared-expert activation: a[t][2304] = silu(min(g, L)) * clamp(u, -L, L) (gen_moert act's math without the routing
     weight and rotations). grid ceil(t * 2304 / 1024), 4 elements per thread."""
@@ -795,4 +804,4 @@ def router_select_k(topp=TOPP):
 
 def library():
     return TGT + embed() + hc_mix() + hc_pre() + hc_post() + router(None) + router() + hc_dots() + hc_dots1() + hc_sinkhorn() + router_scores() + \
-        router_select_k(TOPP) + hc_sinkhorn_w() + router_select_w() + hc_dots_c() + hc_sinkhorn_wc() + swiglu() + touch(1) + touch(9) + touch(16)
+        router_select_k(TOPP) + hc_sinkhorn_w() + router_select_w() + hc_dots_c() + hc_sinkhorn_wc() + swiglu() + add() + touch(1) + touch(9) + touch(16)

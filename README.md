@@ -5,8 +5,9 @@
 Serves the full **DeepSeek-V4.1-Flash-1214** from a single 128 GB AMD Strix Halo (`gfx1151`) through an OpenAI-compatible API: DSpark speculative
 decoding and copy drafting, image input, a 1,048,576-token context and four conversations at once.
 
-> **Status: fifth release, 2026-12-20:** prefill 1 to 5% and generation for three and four conversations 2 to 3% faster, with the same replies. The fourth
-> release fixed replies to pictures that broke off (about one in six before: update if you use images). Measured on one machine.
+> **Status: sixth release, 2026-12-20:** generation for two to four conversations 5 to 8% faster, with the same replies. Conversations that share a long
+> system prompt reuse it: a new one on a 31K-token prompt answers after 2.7 s instead of 25.7 s. Replies up to 32,768 tokens. The fourth release fixed
+> replies to pictures that broke off (update if you use images). Measured on one machine.
 >
 > **On Ubuntu 26.04, boot with `kho=off`** (see [Requirements](#requirements)): the kernel otherwise keeps 8.7 GiB that the GPU cannot use, and the server does not start.
 
@@ -28,29 +29,29 @@ Measured with the functions of [sparkDash](https://github.com/MiaAI-Lab/sparkDas
 
 | Concurrency | Aggregate (tok/s) | Per stream (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| **x1** | **30.1** | 30.1 | `466 ms` |
-| **x2** | **41.3** | 20.7 | `577 ms` |
-| **x3** | **52.2** | 17.4 | `622 ms` |
-| **x4** | **63.6** | 15.9 | `767 ms` |
+| **x1** | **31.1** | 31.1 | `323 ms` |
+| **x2** | **44.6** | 22.3 | `435 ms` |
+| **x3** | **55.4** | 18.5 | `504 ms` |
+| **x4** | **67.0** | 16.8 | `671 ms` |
 
-x1 is the median of 36 runs between 27.1 and 36.7: the sampled text decides how many drafts are accepted. The release before gives 28.9 on the same test;
-earlier versions of this page said 34.4 and 31.1, from fewer runs. Two to four streams run without drafts, which is faster here. Greedy, thinking off, one
-stream: 28 to 32 tok/s on prose, 46 on code; 77 repeating a file (first release).
+Medians of 18 runs on two fresh servers. x1 runs lie between 28.3 and 39.3: the sampled text decides how many drafts are accepted, so one stream is about
+as fast as in the fifth release (30.1, median of 36). Two to four streams vary by less than 1% and run without drafts, which is faster here. The fifth
+release gives 41.3, 52.2 and 63.6. Greedy, thinking off, one stream: 28 to 32 tok/s on prose, 46 on code; 77 repeating a file (first release).
 
 ### Prefill: sparkDash (4K to 256K)
 
 | Context | Prompt tokens | Prefill (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| **4K** | `4,116` | **1,422** | `3.24 s` |
-| **8K** | `8,210` | **1,413** | `6.19 s` |
-| **16K** | `16,406` | **1,407** | `12.02 s` |
-| **32K** | `32,789` | **1,384** | `24.06 s` |
-| **64K** | `65,559` | **1,267** | `52.14 s` |
-| **128K** | `131,097` | **1,221** | `107.74 s` |
-| **256K** | `262,167` | **1,124** | `233.57 s` |
+| **4K** | `4,113` | **1,458** | `3.10 s` |
+| **8K** | `8,211` | **1,416** | `6.08 s` |
+| **16K** | `16,399` | **1,410** | `11.92 s` |
+| **32K** | `32,788` | **1,393** | `23.83 s` |
+| **64K** | `65,553` | **1,305** | `50.53 s` |
+| **128K** | `131,094` | **1,274** | `103.19 s` |
+| **256K** | `262,166` | **1,186** | `221.34 s` |
 
-4K to 32K are means of six runs on two fresh servers, after a warm-up run; 64K and up are from the first release, not measured again. Runs differ by 2 to 4%. Real text and code
-is slower than this filler: about 1,140 tok/s at 4K to 5K tokens, 1,210 at 10K and 1,240 to 1,270 at 20K to 40K, with the Engram rows already in the file cache.
+4K to 32K are means of six runs on two fresh servers after a warm-up run; 64K and up one run each. Runs differ by up to 7%. Real text and code is slower than
+this filler: about 1,140 tok/s at 4K to 5K tokens, 1,210 at 10K and 1,240 to 1,270 at 20K to 40K, with the Engram rows already in the file cache.
 Prompts under 2K run at about 1,000. After pictures, prefill is 1 to 1.5% slower: the vision tower takes memory from the file cache.
 
 ---
@@ -62,7 +63,7 @@ inference code including its cache compression. How often is the served token al
 
 | Six prompts of 14 to 3,688 tokens | First choices |
 | --- | ---: |
-| This release and the fourth (same replies), drafting on | 928 of 960 (96.7%) |
+| This release, the fifth and the fourth (same replies), drafting on | 928 of 960 (96.7%) |
 | Third release, drafting on | 941 of 960 (98.0%) |
 | Second release, drafting on | 935 of 956 (97.8%) |
 | First release, drafting on | 928 of 956 (97.1%) |
@@ -72,8 +73,11 @@ The two long prompts: 149 (971 tokens) and 151 (3,688 tokens) of 160. That this 
 prompts (15 to 1,000 tokens), the build just before the main change of the fourth release gives 1,558 of 1,600 first choices (97.4%) and the fourth release 1,560 (97.5%). Longer prompts are not
 judged.
 
-This checks that the kernels compute the model correctly, not how good the model is: for quality benchmarks of the quant, see its author's README. We have
-not run those here. Tool: `ds4/judge_replies.py`.
+This checks that the kernels compute the model correctly, not how good the model is (tool: `ds4/judge_replies.py`). This release gives the same greedy
+replies as the fifth on 48 prompts (code, math, seven languages, prompts up to 60,000 characters).
+
+Quality, fifth release (same replies), greedy, thinking off: HumanEval 157 of 164 (95.7%), 200 GSM8K problems 197 (98.5%), tool calls 14 of 14, questions
+about 16 photos 16 (PNG, JPEG, WebP, GIF). For more benchmarks of the quant, see its author's README.
 
 Recall: three access codes hidden at 2%, 35% and 80% of a prompt of real code, all found at 3K, 14K, 53K and 200K tokens. The context goes to 1,048,576
 tokens; the longest prompt we have run is 262,167.
@@ -87,7 +91,7 @@ tokens; the longest prompt we have run is 262,167.
   counts: the kernel killed our server with 8.4 GiB "available". `start.sh` refuses to start on such a kernel. On Ubuntu: add `kho=off` to
   `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`, run `sudo update-grub`, reboot; `CmaFree` in `/proc/meminfo` is then 0.
 - **Nothing else running.** `start.sh` wants 117 GiB usable: no browser, no other models, no large files in a RAM-backed `/tmp`. The server uses about
-  119 GB; 9 GiB stay free, 7 to 7.5 GiB once pictures were used.
+  118 GB at start and up to 122 GB with pictures and all 48 shared prompt starts in use; at least 6 GiB stayed free in our stress test.
 - **About 430 GB of disk:** the quant (110 GB), DeepSeek's two Engram shards (203 GB) and derived files (110 GB). Use an NVMe drive: a long prompt reads
   hundreds of thousands of small Engram rows.
 - Linux with glibc 2.39 or newer, `git`, and [uv](https://docs.astral.sh/uv/) or Python 3.12+ with `venv`.
@@ -125,13 +129,28 @@ In `scripts/local.sh` or the environment; all of them are in `scripts/config.sh`
 | `HOST`, `PORT` | `127.0.0.1`, `8888` | |
 | `CONTEXT` | `1048576` | shared by all conversations; 894 bytes a token |
 | `ROWS` | `4` | conversations kept in memory |
-| `MAX_TOKENS` | `4096` | longest reply, thinking included; larger values are not tested yet |
+| `MAX_TOKENS` | `32768` | longest reply, thinking included |
+| `PREFIX_CACHE` | `48` | shared prompt starts kept, see below; 10 to 17 MB each |
 | `DRAFT_DEPTH` | `7` | `0` turns drafting off |
 | `VISION` | on | `0` turns image input off |
 | `PREFILL` | `4096` | prompt tokens a step; 6144 does not fit |
-| `MEMORY_BYTES` | `121000000000` | do not raise on 128 GB |
+| `MEMORY_BYTES` | `123000000000` | needs `kho=off`; 124 GB made the kernel kill processes |
 
 `systemd/ds4-loom.service` is an optional user service.
+
+## Shared system prompts
+
+A new conversation reuses the part of an earlier prompt that is the same, in whole blocks of 4,096 tokens, so a shared system prompt is read once.
+`tools/shared_prompt.py URL MODEL` measures it (here after three unrelated long chats):
+
+| System prompt | First conversation | A new conversation |
+| --- | ---: | ---: |
+| 2,683 tokens | 2.8 s | 2.7 s (shorter than a block: not shared) |
+| 11,040 tokens | 9.3 s | 2.9 s (8,192 reused) |
+| 30,991 tokens | 25.7 s | 2.7 s (28,672 reused) |
+
+A reused prompt can give a reply worded a little differently from a full read: the prompt is computed in other pieces. With the fifth release's two
+places, such prompts were almost never reused.
 
 ## What we tested
 
@@ -141,7 +160,11 @@ In `scripts/local.sh` or the environment; all of them are in `scripts/config.sh`
 - The same long greedy prompt gives the same reply after a restart.
 - Pictures (`tools/image_check.py`): 14 questions with known answers (shapes, text, a chart, wide and tall pictures, two pictures in order, a follow-up, a
   picture across the 4,096-token border) and free descriptions of 40 random drawings, on two fresh servers. Text replies are the same with and without `VISION`.
-- **Not tested:** photos and other real pictures, WebP and GIF, a full install on an empty disk in one go, other Strix Halo machines, and prompts past 262K tokens.
+- Memory, at 123 GB: pictures, then 30 long chats that fill all 48 shared prompt starts, then pictures again, with the model pinned: no errors, at least
+  6.2 GiB free.
+- Long replies without thinking: 6,509 and 4,509 tokens at 34 to 37 tok/s, ending normally. With thinking, a proof question thought coherently for
+  over 10,000 tokens and was cut off by its 14,000-token limit while answering: give such requests a large `max_tokens`.
+- **Not tested:** a full install on an empty disk in one go, other Strix Halo machines, and prompts past 262K tokens.
 
 ## Troubleshooting
 

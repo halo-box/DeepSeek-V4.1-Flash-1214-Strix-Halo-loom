@@ -7,7 +7,7 @@ Scratch (f32 unless noted): %h [t][5120] (attention input, normed), %qa [t][1280
 %kvr [t][512], %kv [t][512], %kraw / %sraw / %lat [t][512], %sel [t][512] i32, %selflag [t] i32, %o [8][t][4096],
 %ya [t][8192], %y [t][5120], %xr [t][8192] (rotated input), %part [S][t][32768].
 Prefill (gemm) runs the wide chain wq_b -> attention -> wo_a -> wo_b in strips of STRIP rows (after loom-fun's *_strip kernels): %q [STRIP][32768] f16,
-%xo0 .. %xo7 [STRIP][4096] f16 (the wo_a GEMM inputs), %ya, %xr and %part hold one strip, %sel_abs (index) is %sel's byte in %residual.
+%xo0 .. %xo7 [STRIP][4096] f16 (the wo_a GEMM inputs), %wp0 .. %wp7 [STRIP][1024] f16 (their partials, over the dead %q), %ya, %xr and %part hold one strip, %sel_abs (index) is %sel's byte in %residual.
 Constants: %c0x (index 0), %ringoff (index, byte offset of the ring in the row slot), %pendoff.
 """
 import gen_x3gemm as xg
@@ -56,8 +56,8 @@ class Ctx:
         tys = ", ".join(self.TY(a) for a in args)
         self.emit(f"  kernel.launch @{kern}[{grid}]({vals}) : [index]({tys})")
 
-    def linear(self, name, x, k, n, y, xs=None, xoff="%c0x", ys=None, yoff="%c0x", acc="%c0x", small=False):
-        """small: only the decode-shaped path (the caller has its own %gbig branch)."""
+    def linear(self, name, x, k, n, y, xs=None, xoff="%c0x", ys=None, yoff="%c0x", acc="%c0x", small=False, big=False, scratch=("%xr", "%part")):
+        """small, big: only the decode-shaped or the prefill path (the caller has its own %gbig branch). scratch: the decode path's inputs and partials."""
         s = splits(n, k)
         self.kernels |= {("act", k), ("mv", n, k, s), ("epi", n, s)}
         xs = xs or f"%c{k}x"
@@ -68,16 +68,20 @@ class Ctx:
         if tile:
             bm, bn = tile
             self.kernels |= {("act_h", k), ("x3gb", k2, bm, bn), ("epih", n)}
-            self.emit("  scf.if %gbig {")
+            if not big:
+                self.emit("  scf.if %gbig {")
             if self.strip_linear:
                 self.strips({}, lambda: self.linear_strip(name, x, k, n, y, (xs, xoff), (ys, yoff), acc))
             else:
                 self.launch(f"x3rt_act_k{k}_h", "%t", [x, self.W(name + ".suh"), "%xr", "%t", xs, xoff])
                 self.gemm_tile(name, k, n, "%xr")
                 self.launch(f"x3rt_epi_n{n}_s1_h", "%t", ["%part", self.W(name + ".svh"), y, "%t", ys, acc, yoff])
+            if big:
+                return
             self.emit("  } else {")
-        self.launch(f"x3rt_act_k{k}", "%t", [x, self.W(name + ".suh"), "%xr", "%t", xs, xoff])
-        self.matvec(n, k, s, k2, ["%xr", self.W(name + ".trellis"), "%part"], [self.W(name + ".svh"), y, "%t", ys, acc, yoff])
+        xr, part = scratch
+        self.launch(f"x3rt_act_k{k}", "%t", [x, self.W(name + ".suh"), xr, "%t", xs, xoff])
+        self.matvec(n, k, s, k2, [xr, self.W(name + ".trellis"), part], [self.W(name + ".svh"), y, "%t", ys, acc, yoff])
         if tile:
             self.emit("  }")
 
@@ -217,17 +221,38 @@ def attention(ctx, L, compress=True):
     tab = "yarn" if ratio else "plain"
     W = ctx.W
     ctx.consts(1280, 32768, 512, 8192, 4096, 1024, 5120, 128)
-    ctx.linear(p + ".wq_a", "%h", 5120, 1280, "%qa")
-    ctx.launch("ds4_rmsnorm_1280", "%t", ["%qa", W(p + ".q_norm.weight"), "%qr", "%info", "%t", "%c1280x", "%c1280x"])
+
+    def query(**path):
+        ctx.linear(p + ".wq_a", "%h", 5120, 1280, "%qa", **path)
+        ctx.launch("ds4_rmsnorm_1280", "%t", ["%qa", W(p + ".q_norm.weight"), "%qr", "%info", "%t", "%c1280x", "%c1280x"])
+
+    def keys(**path):
+        ctx.linear(p + ".wkv", "%h", 5120, 512, "%kvr", **path)
+        ctx.launch("ds4_rmsnorm_512", "%t", ["%kvr", W(p + ".kv_norm.weight"), "%kv", "%info", "%t", "%c512x", "%c512x"])
+        ctx.launch(f"ds4_rope_1x512_{tab}", "%t", ["%kv", "%info", W(f"rope.{tab}.hi"), W(f"rope.{tab}.lo"), "%t"])
+        if PACKED:
+            ctx.launch("ds4_kv_fp8", "%t", ["%kv", "%info", "%t"])
+    if ctx.gemm:
+        ctx.emit("  scf.if %gbig {")
+        query(big=True)
+        keys(big=True)
+        ctx.emit("  } else {")
+        ctx.emit("  command.concurrent {")
+        ctx.emit("  command.serial {")
+        query(small=True)
+        ctx.emit("  }")
+        ctx.emit("  command.serial {")
+        keys(small=True, scratch=("%xk", "%pk"))
+        ctx.emit("  }")
+        ctx.emit("  }")
+        ctx.emit("  }")
+    else:
+        query()
+        keys()
     rope = [W(f"rope.{tab}.hi"), W(f"rope.{tab}.lo")]
     if not ctx.gemm:
         ctx.linear(p + ".wq_b", "%qr", 1280, 32768, "%q", small=True)
         ctx.launch(f"ds4_rope_64x512_{tab}", "%t", ["%q", "%info", *rope, "%t"])
-    ctx.linear(p + ".wkv", "%h", 5120, 512, "%kvr")
-    ctx.launch("ds4_rmsnorm_512", "%t", ["%kvr", W(p + ".kv_norm.weight"), "%kv", "%info", "%t", "%c512x", "%c512x"])
-    ctx.launch(f"ds4_rope_1x512_{tab}", "%t", ["%kv", "%info", W(f"rope.{tab}.hi"), W(f"rope.{tab}.lo"), "%t"])
-    if PACKED:
-        ctx.launch("ds4_kv_fp8", "%t", ["%kv", "%info", "%t"])
     plane = "%c0x"
     if ratio:
         src = max(s for s in c["kv_source_layers"] if s <= L)
@@ -267,10 +292,16 @@ def attention(ctx, L, compress=True):
             ctx.linear_strip(p + ".wq_b", "%qr", 1280, 32768, None, ("%c1280x", "%c0x"))
             ctx.launch("ds4_q_fin", "%gs", ["%part", W(p + ".wq_b.svh"), "%info_s", *rope, "%q", "%ts"])
             ctx.launch(f"ds4_attn_px_r{ratio}", "%gs", ["%q", "%kv", "%info_s", *att[3:6], "%sel_s", att[7], *rope, suh, *(f"%xo{g}" for g in range(8)), "%ts", *where[1:]])
+            # a slice alone has fewer workgroups than the chip has compute units
+            ctx.emit("  command.concurrent {")
             for g in range(G):
-                ctx.emit(f"  kernel.launch @{xg.big_name(k2, bm, bn)}_grp[%gs64, %c1024x](%ts64, %c4096x, %c1024x, %xo{g}, {tr}, %part, %c{g}x) : "
+                ctx.emit(f"  kernel.launch @{xg.big_name(k2, bm, bn)}_grp[%gs64, %c1024x](%ts64, %c4096x, %c1024x, %xo{g}, {tr}, %wp{g}, %c{g}x) : "
                          f"[index, index](index, index, index, buffer, {ctx.TY(tr)}, buffer, index)")
-                ctx.launch("x3rt_epi_n1024_s1_h", "%gs", ["%part", sl[2 * g + 1], "%ya", "%ts", "%c8192x", "%c0x", f"%c{g * 1024}x"])
+            ctx.emit("  }")
+            ctx.emit("  command.concurrent {")
+            for g in range(G):
+                ctx.launch("x3rt_epi_n1024_s1_h", "%gs", [f"%wp{g}", sl[2 * g + 1], "%ya", "%ts", "%c8192x", "%c0x", f"%c{g * 1024}x"])
+            ctx.emit("  }")
             ctx.linear_strip(p + ".wo_b", "%ya", 8192, 5120, "%y", None, ("%c5120x", "%c0x"))
         ctx.emit("  scf.if %gbig {")
         ctx.strips({"info_s": ("%info", None, 16), "sel_s": ("%residual", "%sel_abs", 2048)}, strip)
