@@ -60,10 +60,12 @@ inference code including its cache compression. How often is the served token al
 
 | Six prompts of 14 to 3,688 tokens | First choices |
 | --- | ---: |
-| This recipe, drafting on | 928 of 956 (97.1%) |
-| This recipe, drafting off | 937 of 957 (97.9%) |
+| This release, drafting on | 935 of 956 (97.8%) |
+| First release, drafting on | 928 of 956 (97.1%) |
+| First release, drafting off | 937 of 957 (97.9%) |
 
-The two long prompts score lowest: 151 of 160 with drafting on both, 156 (971 tokens) and 155 (3,688 tokens) of 160 without. Longer prompts are not judged.
+The two long prompts score lowest: 153 (971 tokens) and 155 (3,688 tokens) of 160 in this release. Differences this small are rounding on near ties. Longer
+prompts are not judged.
 
 This checks that the kernels compute the model correctly, not how good the model is: for quality benchmarks of the quant, see its author's README. We have
 not run those here. Tool: `ds4/judge_replies.py`.
