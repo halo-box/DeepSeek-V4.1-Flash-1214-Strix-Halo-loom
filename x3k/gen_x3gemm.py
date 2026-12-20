@@ -270,7 +270,7 @@ def big_name(k2, bm=256, bn=128):
 
 
 def gemm_big(k2, bm=256, bn=128, ablate=""):
-    """x3g with a bm x bn tile and f16 activations: 8 waves of 64 x 64 (bm / 64 x bn / 64 grid, 16 accumulators each).
+    """x3g with a bm x bn tile, f16 activations and f16 partials (y): 8 waves of 64 x 64 (bm / 64 x bn / 64 grid, 16 accumulators each).
     The next stage's activations and trellis words are loaded into registers before the stage's WMMAs (one LDS stage).
     rows: a multiple of 64; the last row tile clamps its activation rows and skips the stores of its 64-row slabs past rows."""
     nm = big_name(k2, bm, bn)
@@ -311,7 +311,8 @@ def gemm_big(k2, bm=256, bn=128, ablate=""):
     outs = ", ".join([f"%o{a}" for a in accn] + [f"%ux{j}" for j in range(xr)] + [f"%uw{q}" for q in range(words)])
     stores = "".join(f"""  %ys{r}{c} = vector.mulf %o{r}{c}, %kinv : vector<8xf32>
   %yc{r}{c}r = index.constant {16 * c} : index %yc{r}{c} = index.add %wave_col, %yc{r}{c}r : index
-  vector.fragment.store<result> %ys{r}{c}, %y_view[%wave_row{r}, %yc{r}{c}] shape [%c16, %c16] : vector<8xf32>, view<{bm}x{bn}xf32, %y_layout>
+  %yh{r}{c} = vector.fptrunc %ys{r}{c} : vector<8xf32> to vector<8xf16>
+  vector.fragment.store<result> %yh{r}{c}, %y_view[%wave_row{r}, %yc{r}{c}] shape [%c16, %c16] : vector<8xf16>, view<{bm}x{bn}xf16, %y_layout>
 """ for r in range(4) for c in range(4))
     dstore = dec_store(k2, bn, tag="c")
     for i in range(nt):
@@ -382,9 +383,9 @@ kernel.def target(@x3_w32) export("{nm}") @{nm}(%rows: index, %n: index) {{
   %x_view = buffer.view %x[%o0] : buffer -> view<[%rows]x[%k]xf16>
   %y_layout = encoding.layout.strided [%n, %c1] : encoding<layout>
   %tile_first = index.madd %row_origin, %n, %out_origin : index
-  %four = index.constant 4 : offset
-  %tile_offset = index.scale %tile_first, %four : index, offset -> offset
-  %y_view = buffer.view %y[%tile_offset] : buffer -> view<{bm}x{bn}xf32, %y_layout>
+  %two_b = index.constant 2 : offset
+  %tile_offset = index.scale %tile_first, %two_b : index, offset -> offset
+  %y_view = buffer.view %y[%tile_offset] : buffer -> view<{bm}x{bn}xf16, %y_layout>
   %tk = index.div %k, %c16 : index
   %tn = index.div %n, %c16 : index
   %tiles = index.mul %tk, %tn : index

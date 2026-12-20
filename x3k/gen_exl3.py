@@ -33,6 +33,22 @@ def to_w64(text):
     return text.replace("kernel.def target(@x3_w32)", "kernel.def target(@x3_w64)").replace("@x3_hash32(", "@x3_hash64(").replace(CONSTS, CONSTS64)
 
 
+def softplus(x, out, ind="  ", ty="f32"):
+    """%out = log(1 + exp(x)). Below -4 its series in exp(x): 1 + exp(x) rounds to 1 from -17 on, and expert weights that are all 0 normalize to NaN.
+    Never 0: at least 1e-36."""
+    v, o = ty != "f32", out[1:]
+    d = "vector" if v else "scalar"
+    k = lambda n, c: f"%{o}_{n} = " + (f"vector.splatf {c!r} : {ty}" if v else f"scalar.constant {c!r} : f32")
+    m = f" -> {ty.replace('f32', 'i1')}" if v else ""
+    sel = "vector.select" if v else "scf.select"
+    return (f"{ind}{k('one', 1.0)} {k('half', 0.5)} {k('third', 1 / 3)} {k('hi', 20.0)} {k('lo', -4.0)} {k('tiny', 1e-36)}\n"
+            f"{ind}%{o}_e = {d}.expf<afn> {x} : {ty} %{o}_e1 = {d}.addf %{o}_e, %{o}_one : {ty} %{o}_l = {d}.logf<afn> %{o}_e1 : {ty}\n"
+            f"{ind}%{o}_s0 = {d}.mulf %{o}_e, %{o}_third : {ty} %{o}_s1 = {d}.subf %{o}_half, %{o}_s0 : {ty} %{o}_s2 = {d}.mulf %{o}_e, %{o}_s1 : {ty}\n"
+            f"{ind}%{o}_s3 = {d}.subf %{o}_one, %{o}_s2 : {ty} %{o}_s4 = {d}.mulf %{o}_e, %{o}_s3 : {ty}\n"
+            f"{ind}%{o}_big = {d}.cmpf ogt, {x}, %{o}_hi : {ty}{m} %{o}_neg = {d}.cmpf olt, {x}, %{o}_lo : {ty}{m}\n"
+            f"{ind}%{o}_a = {sel} %{o}_big, {x}, %{o}_l : {ty} %{o}_b = {sel} %{o}_neg, %{o}_s4, %{o}_a : {ty} {out} = {d}.maxnumf %{o}_b, %{o}_tiny : {ty}\n")
+
+
 def _h128(v, out, lane):
     """%out = H128 of the wave's 128 values (lane holds 4 consecutive: %v vector<4xf32>), times 1/sqrt(128)."""
     t = "vector<4xf32>"

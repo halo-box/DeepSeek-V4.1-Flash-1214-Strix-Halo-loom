@@ -164,3 +164,22 @@ Forced widths (`DSP_COST`), tokens counted from the stream (the server's epoch c
 128 columns a tile instead of 256, one layer, real routing: 65-128 rows 34.0 -> 31.9 ms, 5-16 rows 6.9 -> 6.7; 17-64 rows are fastest at 256.
 128 x 64 and waves of 16 x 128: slower. Served: +1.0% on real text (0.5 to 1.3), replies identical to the wide tiles'. The largest class is bound by its
 WMMAs: 34.1 ms, 14.2 without them, 32.2 without the hash multiply, 33.1 without the weight reads.
+
+## Dense prefill partials in f16 (2026-12-20)
+
+The big-tile GEMMs wrote f32 partials that the epilogue (or `ds4_q_fin`) read back: ~57,000 values a token and layer, 1.9 GB a layer at 4,096 tokens,
+past the 32 MB cache. Now f16 (largest value on real text: 174, `compressor.wgate` of layer 14). Served, two fresh servers each, three passes after a warm-up:
+1,369 -> 1,403 / 1,375 -> 1,397 / 1,356 -> 1,384 / 1,348 -> 1,373 tok/s at 4K / 8K / 16K / 32K; real text +1.4%. Compare builds after a warm-up pass: the
+filler's Engram rows are cold after other prompts.
+
+## Picture replies broke off: expert weights 0 / 0 (found and fixed 2026-12-20)
+
+7 of 40 greedy replies to drawn pictures stopped right after "there", "There" or "here" and ran invisibly to max_tokens, since the first image build. At such
+a word all 384 gate scores of layer 39 are far below 0 (largest -8; usually 2 to 13). The router kernels computed softplus as log(1 + exp(x)), which is 0 in f32 from about
+-17 down; with all six picks there the top-p step divided 0 by 0, the last layer's output was NaN and the head chose an id outside the vocabulary.
+- Fix: `gen_exl3.softplus` uses the series in exp(x) below -4 and never returns 0. Test: `router_low` in `x3k/test_ds4pf.py` (fails on the old code). After: 0 of 40.
+- Text can meet it too: the checks found such a row in the middle of a text prompt, where it does no harm. No broken text reply seen.
+- How it was found: `tools/check_assumes.py` (first false assume: a token id in the embedding), then a `sanitizer.assert.value` on |x| in `ds4_hc_pre` (only the
+  last launch of a step failed: layer 39), then the reference model with image rows (`ds4/ref_model.py`, `image=`).
+- The cut-off reply on Loom 0.3.1.dev0 was this bug, not Loom's.
+- A picture check needs many free descriptions: 14 questions with known answers had missed it. `tools/image_check.py` now adds 40 random drawings.

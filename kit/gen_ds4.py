@@ -547,10 +547,10 @@ def kernels(G, gdn, R, row_scale, gemm_fn):
     for kd in sorted(k for k in KS if k[0] in ("act_g", "mv_g", "epi_g")):
         out.append({"act_g": lambda k: gen_x3rt.act_g(k[1], k[2]), "mv_g": lambda k: "".join(gen_exl3.to_w64(gen_x3rt.mv_g(k[1], k[2], k[3], k[4], mb=mb, live=lv)) for mb in (4, 8) for lv in (False, True)),
                     "epi_g": lambda k: gen_x3rt.epi_g(k[1], k[2], k[3])}[kd[0]](kd))
-    for kd in sorted(k for k in KS if k[0] in ("act", "act_h", "mv", "epi")):
+    for kd in sorted(k for k in KS if k[0] in ("act", "act_h", "mv", "epi", "epih")):
         out.append({"act": lambda k: gen_x3rt.act(k[1]), "act_h": lambda k: gen_x3rt.act(k[1], True),
                     "mv": lambda k: "".join(gen_exl3.to_w64(gen_x3rt.mv(k[1], k[2], k[3], mb=mb, live=lv)) for mb in (4, 8) for lv in (False, True)),
-                    "epi": lambda k: gen_x3rt.epi(k[1], k[2])}[kd[0]](kd))
+                    "epi": lambda k: gen_x3rt.epi(k[1], k[2]), "epih": lambda k: gen_x3rt.epi(k[1], 1, half=True)}[kd[0]](kd))
     lib = gen_ds4k.library()
     out.append(lib[len(gen_ds4k.TGT):])
     import gen_ds4pf

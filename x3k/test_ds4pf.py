@@ -79,6 +79,25 @@ def router(T, L, w):
     return report("router scores", rel(o["sb"], ref), rel(o["sa"], ref))
 
 
+def router_low(T, L, w):
+    """Tokens whose gate scores are all far below 0 (layer 39 has them, after words that point into a picture): finite weights, the reference's."""
+    p = f"layers.{L}"
+    gw, gb = w.get(f"{p}.ffn.gate.weight", "cpu").double(), w.get(f"{p}.ffn.gate.bias", "cpu").float().numpy()
+    want = -(8 + 1.0 * torch.arange(T)[:, None] + 10 * torch.rand(T, 384, generator=torch.Generator().manual_seed(1)).double())
+    h = (want @ torch.linalg.pinv(gw).T).float().numpy()
+    sc, ix, wt = ((T, 384), "f32"), ((T, 6), "i32"), ((T, 6), "f32")
+    o = run("router_low", k.TGT + k.router_scores() + k.router_select_w() + pf.router_scores_mm(),
+            dict(h=h, w=bf16_np(gw), bias=gb, sa=sc, sb=sc, ia=ix, ib=ix, wa=wt, wb=wt),
+            [("ds4_router_scores", ("h", "w", "sa", "t")), ("ds4_router_scores_mm", ("h", "w", "sb", "t")),
+             ("ds4_router_select_w", ("sa", "bias", "ia", "wa", "t")), ("ds4_router_select_w", ("sb", "bias", "ib", "wb", "t"))],
+            ("sa", "sb", "ia", "ib", "wa", "wb"), T)
+    ref = torch.nn.functional.softplus(torch.from_numpy(h).double() @ gw.T).sqrt()
+    ok = all(np.isfinite(o[n]).all() and (o[n].sum(1) > 0).all() for n in ("wa", "wb"))
+    err = [float(((torch.as_tensor(o[n]).double() - ref).abs() / ref).max()) for n in ("sa", "sb")]
+    print(f"router, scores from {float(want.max()):.0f} to {float(want.min()):.0f}: weights finite {ok}, scores rel max decode {err[0]:.2e} prefill {err[1]:.2e} {'PASS' if ok and max(err) < 5e-3 else 'FAIL'}", flush=True)
+    return ok and max(err) < 5e-3   # a score's relative error is its logit's absolute one
+
+
 def hc(T, L, w):
     """One boundary (attention half -> FFN half of layer L) on a random residual: fused kernel vs torch f64 and the three old kernels."""
     rng = np.random.default_rng(2)
@@ -147,5 +166,5 @@ if __name__ == "__main__":
     T = int(sys.argv[1]) if len(sys.argv) > 1 else 100
     L = int(sys.argv[2]) if len(sys.argv) > 2 else 2
     weights = R.Weights()
-    ok = [f(T, L, weights) for f in (router, hc, hc_bf16)]
+    ok = [f(T, L, weights) for f in (router, router_low, hc, hc_bf16)]
     sys.exit(0 if all(ok) else 1)

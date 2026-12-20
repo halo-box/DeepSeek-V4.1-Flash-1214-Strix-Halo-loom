@@ -2,7 +2,7 @@
 ds4_attn_px_r* -> the f16 wo_a GEMM inputs. Same math as x3rt_epi_n32768_s1 + ds4_rope_64x512_* + ds4_attn_pf_r* +
 ds4_attn_fin + 8 x3rt_act_k4096_h.
 
-  ds4_q_fin(t)(part f32 [t][32768], svh f16, info, hi, lo, q f16 [t][64][512])
+  ds4_q_fin(t)(part f16 [t][32768], svh f16, info, hi, lo, q f16 [t][64][512])
   ds4_attn_px_r{ratio}(t)(q, kvc, info, meta, origins, arena, sel, sink, hi, lo, suh f16 [8][4096], x0 .. x7 f16 [t][4096], ...)
       the t tokens may be a strip of the epoch: q, info, sel and x0 .. x7 hold the strip, kvc all the epoch's rows.
 
@@ -52,7 +52,7 @@ def q_fin():
     V = "vector<4xf32>"
     s = []
     for b in range(4):
-        s.append(f"""  %b{b} = index.constant {b} : index %p{b} = vector.load %pv[%tok, %head, %b{b}, %lane, %c0] : view<[%t]x{NH}x4x32x4xf32> -> {V}
+        s.append(f"""  %b{b} = index.constant {b} : index %ph{b} = vector.load %pv[%tok, %head, %b{b}, %lane, %c0] : view<[%t]x{NH}x4x32x4xf16> -> vector<4xf16> %p{b} = vector.extf %ph{b} : vector<4xf16> to {V}
   %sh{b} = vector.load %svv[%head, %b{b}, %lane, %c0] : view<{NH}x4x32x4xf16> -> vector<4xf16> %sf{b} = vector.extf %sh{b} : vector<4xf16> to {V}
 """)
     for b in range(4):
@@ -72,7 +72,7 @@ def q_fin():
                      f"  vector.store %q{b}, %qv[%tok, %head, %b{b}, %lane, %c0] : vector<4xf16>, view<[%t]x{NH}x4x32x4xf16>\n" for b in range(4))
     return _head("ds4_q_fin", args, grid="workgroups(%t, %c8, %c1)") + f"""  %grp_r = kernel.workgroup.id<y> : index %grp = index.assume %grp_r [range(%grp_r, 0, 7)] : index
   %head = index.madd %grp, %c8, %wave : index
-  %pv = buffer.view %part[%o0] : buffer -> view<[%t]x{NH}x4x32x4xf32>
+  %pv = buffer.view %part[%o0] : buffer -> view<[%t]x{NH}x4x32x4xf16>
   %svv = buffer.view %svh[%o0] : buffer -> view<{NH}x4x32x4xf16>
   %qv = buffer.view %q[%o0] : buffer -> view<[%t]x{NH}x4x32x4xf16>
 {"".join(s)}  %istail = index.cmp uge, %lane, %c16 : index

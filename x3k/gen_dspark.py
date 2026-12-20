@@ -4,6 +4,7 @@ ds4_dsp_router(t)(h [t][H] f32, w f16 [128][H], b f32 [128], idx [t][KU] i32, wt
     one workgroup per row: sqrt(softplus(h . w_e)) for the 128 experts, lane 0 picks the top 3 of score + bias (ties: lower
     index), weights score / sum * 1.5; slots 3 .. KU - 1 get -1 / 0 (the decode MoE kernels skip them).
 """
+import gen_exl3 as gx
 from gen_ds4k import H, KU, ROUTE_SCALE, _dot, _wave_sum
 
 NE, K = 128, 3
@@ -77,10 +78,7 @@ kernel.def target(@x3_w32) export("ds4_dsp_router") @ds4_dsp_router(%t: index) {
     %row_r = index.madd %rr, %c8, %wave : index %row = index.assume %row_r [range(%row_r, 0, {NE - 1})] : index
     %wr16 = vector.load %wv[%row, %lane, %c0] : view<{NE}x32x{per}xf16> -> vector<{per}xf16>
     %wr = vector.extf %wr16 : vector<{per}xf16> to vector<{per}xf32>
-{_dot("%wr", "%xx", per, "dd", "    ")}  {ws}    %big = scalar.cmpf ogt, %rs, %f20 : f32
-    %ex = scalar.expf<afn> %rs : f32 %ex1 = scalar.addf %ex, %f1 : f32 %sp0 = scalar.logf<afn> %ex1 : f32
-    %sp = scf.select %big, %rs, %sp0 : f32
-    %sq = scalar.sqrtf %sp : f32
+{_dot("%wr", "%xx", per, "dd", "    ")}  {ws}{gx.softplus("%rs", "%sp", "    ")}    %sq = scalar.sqrtf %sp : f32
     %l0 = index.cmp eq, %lane, %c0 : index
     scf.if %l0 {{
       view.store %sq, %sv[%row] : f32, view<{NE}xf32>

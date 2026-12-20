@@ -1,7 +1,9 @@
-"""Ask the server about pictures with known content. usage: image_check.py URL MODEL (needs Pillow)"""
+"""Ask the server about pictures with known content, then for free descriptions of DRAWINGS random ones (default 40), none of which may break off.
+usage: image_check.py URL MODEL [DRAWINGS] (needs Pillow)"""
 import base64
 import io
 import json
+import random
 import sys
 import time
 import urllib.error
@@ -84,5 +86,31 @@ code = (ROOT / "x3k/gen_moeq.py").read_text()
 for name, at in (("picture after 3,000 tokens", 9000), ("picture across the 4,096-token border", 12300), ("picture after 7,000 tokens", 21000)):
     ask(name, [user(text(code[:at]), picture((900, 300), words("The password is HERON-558", 60)), text(code[at:at + 6000] + "\nWhat is the password in the picture?"))], ["HERON-558"])
 ask("text only", [{"role": "user", "content": "What is the capital of France? One word."}], ["Paris"])
+
+
+def drawing(seed):
+    r = random.Random(seed)
+    items = [(r.choice(("red", "blue", "green", "orange", "purple", "black")), r.choice("ert"), r.randint(0, 420), r.randint(0, 300), r.randint(50, 150)) for _ in range(r.randint(2, 5))]
+
+    def draw(d):
+        for color, kind, x, y, w in items:
+            if kind == "t":
+                d.text((x, y), r.choice(("Hello", "Room 12", "SALE", "42 km")), fill=color, font=ImageFont.load_default(44))
+            else:
+                (d.ellipse if kind == "e" else d.rectangle)((x, y, x + w, y + w), fill=color)
+    return picture((r.choice((320, 640, 900)), r.choice((300, 480))), draw)
+
+
+broken, n = [], int(sys.argv[3]) if len(sys.argv) > 3 else 40
+for seed in range(n):
+    q = ("Describe this picture.", "What do you see?", "List every object and its color.", "Write two sentences about this picture.")[seed % 4]
+    body = {"model": MODEL, "messages": [user(drawing(seed), text(q))], "max_tokens": 120, "temperature": 0, "reasoning_effort": "none"}
+    r = json.load(urllib.request.urlopen(urllib.request.Request(URL, json.dumps(body).encode(), {"Content-Type": "application/json"}), timeout=900))
+    reply, made = r["choices"][0]["message"]["content"] or "", r["usage"]["completion_tokens"]
+    if len(reply) < 2 * made:   # tokens without visible text
+        broken.append(seed)
+        print(f"FAIL drawing {seed}: {made} tokens, ends {reply[-50:]!r}", flush=True)
+print(f"{'ok  ' if not broken else 'FAIL'} drawings: {n - len(broken)} of {n} described to the end")
+FAILED += [f"drawing {k}" for k in broken]
 print("all passed" if not FAILED else f"failed: {', '.join(FAILED)}")
 sys.exit(bool(FAILED))

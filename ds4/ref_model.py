@@ -323,24 +323,30 @@ class Model:
         return post.unsqueeze(-1) * y.unsqueeze(-2) + (comb.unsqueeze(-1) * res.unsqueeze(-2)).sum(-3)
 
     @torch.inference_mode()
-    def forward(self, ids, layers=None, trace=None):
+    def forward(self, ids, layers=None, trace=None, image=None):
+        """image: (mask [s] bool, rows [image tokens][dim]): the image tokens' embeddings; they take no part in n-grams and route with bias_vl."""
         c, w = self.c, self.w
         ids = torch.as_tensor(ids, device=DEV)
         s, hc = ids.shape[0], c["hc_mult"]
-        hashes = self.hasher(ids.cpu().numpy())
-        h = w.get("embed.weight")[ids].float().unsqueeze(1).repeat(1, hc, 1)
+        mask = None if image is None else image[0].to(DEV)
+        hashes = self.hasher(ids.cpu().numpy(), None if image is None else image[0].cpu().numpy())
+        h = w.get("embed.weight")[ids].float()
+        if image is not None:
+            h[mask] = image[1].to(DEV).float()
+        h = h.unsqueeze(1).repeat(1, hc, 1)
         pre = torch.zeros(s, hc, device=DEV)
         pre[:, 0] = 1
         st = {}
         n = c["n_layers"] if layers is None else layers
         for i in range(n):
             if i in self.engram:
-                h = self.engram_apply(i, h, torch.from_numpy(hashes[:, c["engram_layer_ids"].index(i)]))
+                g = self.engram_apply(i, h, torch.from_numpy(hashes[:, c["engram_layer_ids"].index(i)]))
+                h = g if image is None else torch.where(mask[:, None, None], h, g)
             ap, apo, acomb = self.hc_mixes(h, f"layers.{i}.hc_attn")
             y = self.attention(i, rms(self.hc_pre(h, pre), w.get(f"layers.{i}.attn_norm.weight")), st)
             h = self.hc_post(y, h, apo, acomb)
             fp, fpo, fcomb = self.hc_mixes(h, f"layers.{i}.hc_ffn")
-            y = self.moe(i, rms(self.hc_pre(h, ap), w.get(f"layers.{i}.ffn_norm.weight")))
+            y = self.moe(i, rms(self.hc_pre(h, ap), w.get(f"layers.{i}.ffn_norm.weight")), mask)
             h = self.hc_post(y, h, fpo, fcomb)
             pre = fp
             w.files.clear()

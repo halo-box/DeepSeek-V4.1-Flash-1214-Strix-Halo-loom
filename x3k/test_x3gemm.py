@@ -36,13 +36,13 @@ def main(tensor, T, TN="64"):
     np.save(d / "suh.npy", q["suh"])
     np.save(d / "svh.npy", q["svh"])
     X, W, SU, SV, Y = _t([T, k], "f32"), _t([tr.size // 2], "i32"), _t([k], "f16"), _t([n], "f16"), _t([T, n], "f32")
-    XR = _t([T, k], "f16") if big else X
+    XR, P, h = (_t([T, k], "f16"), _t([T, n], "f16"), "_h") if big else (X, Y, "")
     if big:
         bm, bn = (int(v) for v in TN.split("x"))
         gk, gname = xg.gemm_big(k2, bm, bn), xg.big_name(k2, bm, bn)
     else:
         gk, gname = xg.gemm(k2, int(TN)), xg.name(k2, int(TN))
-    src = gen_exl3.target() + __import__("gen_gmv3").hash_fn(32) + rt.act(k, big) + gk + rt.epi(n, 1) + f"""check.case public @x3g {{
+    src = gen_exl3.target() + __import__("gen_gmv3").hash_fn(32) + rt.act(k, big) + gk + rt.epi(n, 1, half=big) + f"""check.case public @x3g {{
   %t = check.literal value({T}) : index
   %ks = check.literal value({k}) : index %ns = check.literal value({n}) : index
   %z = check.literal value(0) : index
@@ -51,11 +51,11 @@ def main(tensor, T, TN="64"):
   %suh = check.file.read.npy path("suh.npy") : {SU}
   %svh = check.file.read.npy path("svh.npy") : {SV}
   %xr = check.generate.fill value(0.0) : {XR}
-  %p = check.generate.fill value(0.0) : {Y}
+  %p = check.generate.fill value(0.0) : {P}
   %y = check.generate.fill value(0.0) : {Y}
   kernel.launch @x3rt_act_k{k}{"_h" if big else ""}[%t](%x, %suh, %xr, %t, %ks, %z) : [index]({X}, {SU}, {XR}, index, index, index)
-  kernel.launch @{gname}[%t, %ns](%t, %ks, %ns, %xr, %w, %p) : [index, index](index, index, index, {XR}, {W}, {Y})
-  kernel.launch @x3rt_epi_n{n}_s1[%t](%p, %svh, %y, %t, %ns, %z, %z) : [index]({Y}, {SV}, {Y}, index, index, index, index)
+  kernel.launch @{gname}[%t, %ns](%t, %ks, %ns, %xr, %w, %p) : [index, index](index, index, index, {XR}, {W}, {P})
+  kernel.launch @x3rt_epi_n{n}_s1{h}[%t](%p, %svh, %y, %t, %ns, %z, %z) : [index]({P}, {SV}, {Y}, index, index, index, index)
   check.file.write.npy value(%y) path("y.npy") mode(always) : {Y}
   check.return
 }}

@@ -5,8 +5,8 @@
 Serves the full **DeepSeek-V4.1-Flash-1214** from a single 128 GB AMD Strix Halo (`gfx1151`) through an OpenAI-compatible API: DSpark speculative
 decoding and copy drafting, image input, a 1,048,576-token context and four conversations at once.
 
-> **Status: third release, 2026-12-20:** one conversation generates 4% faster. The second release brought image input, faster prefill and a memory guard that
-> counts what the GPU can really use. Measured on one machine.
+> **Status: fourth release, 2026-12-20:** replies to pictures no longer break off (in the releases before, about one in six did: update if you use images),
+> and prefill is 2% faster. Measured on one machine.
 >
 > **On Ubuntu 26.04, boot with `kho=off`** (see [Requirements](#requirements)): the kernel otherwise keeps 8.7 GiB that the GPU cannot use, and the server does not start.
 
@@ -16,9 +16,7 @@ It is built on [Mia's AI Lab's One-DGX-Spark recipe](https://github.com/MiaAI-La
 and loom-fun's: see [CREDITS.md](CREDITS.md).
 
 - **One command:** `./start.sh` prepares and starts, `./stop.sh` stops.
-- **Images (known bug, do not rely on them yet):** up to 4 a request (PNG, JPEG, WebP, GIF), sent as `image_url` parts. About one reply in six to a question
-  about a picture breaks off in the middle of a sentence, often after the word "there", and then generates nothing visible up to `max_tokens` (7 of 40 in
-  our test). We are looking for the cause. Replies to text are not affected in our tests. `VISION=0` turns image input off.
+- **Images:** up to 4 a request (PNG, JPEG, WebP, GIF), sent as `image_url` parts. `VISION=0` turns them off.
 
 ---
 
@@ -43,16 +41,16 @@ stream: 28 to 32 tok/s on prose, 46 on code; 77 repeating a file (first release)
 
 | Context | Prompt tokens | Prefill (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| **4K** | `4,116` | **1,378** | `3.35 s` |
-| **8K** | `8,210` | **1,362** | `6.41 s` |
-| **16K** | `16,406` | **1,351** | `12.53 s` |
-| **32K** | `32,789` | **1,339** | `24.87 s` |
+| **4K** | `4,116` | **1,403** | `3.29 s` |
+| **8K** | `8,210` | **1,397** | `6.26 s` |
+| **16K** | `16,406` | **1,384** | `12.23 s` |
+| **32K** | `32,789` | **1,373** | `24.26 s` |
 | **64K** | `65,559` | **1,267** | `52.14 s` |
 | **128K** | `131,097` | **1,221** | `107.74 s` |
 | **256K** | `262,167` | **1,124** | `233.57 s` |
 
-4K to 32K are means of four runs on two fresh servers; 64K and up are from the first release, not measured again. Runs differ by 2 to 4%. Real text and code
-is slower than this filler: about 1,100 tok/s at 4K to 5K tokens, 1,170 at 10K and 1,200 to 1,230 at 20K to 40K, with the Engram rows already in the file cache.
+4K to 32K are means of six runs on two fresh servers, after a warm-up run; 64K and up are from the first release, not measured again. Runs differ by 2 to 4%. Real text and code
+is slower than this filler: about 1,120 tok/s at 4K to 5K tokens, 1,190 at 10K and 1,200 to 1,250 at 20K to 40K, with the Engram rows already in the file cache.
 Prompts under 2K run at about 1,000. After pictures, prefill is 1 to 1.5% slower: the vision tower takes memory from the file cache.
 
 ---
@@ -64,13 +62,14 @@ inference code including its cache compression. How often is the served token al
 
 | Six prompts of 14 to 3,688 tokens | First choices |
 | --- | ---: |
-| This release, drafting on | 941 of 960 (98.0%) |
+| This release, drafting on | 928 of 960 (96.7%) |
+| Third release, drafting on | 941 of 960 (98.0%) |
 | Second release, drafting on | 935 of 956 (97.8%) |
 | First release, drafting on | 928 of 956 (97.1%) |
 | First release, drafting off | 937 of 957 (97.9%) |
 
-The two long prompts: 155 (971 tokens) and 157 (3,688 tokens) of 160 in this release. Differences this small are rounding on near ties. Longer
-prompts are not judged.
+The two long prompts: 149 (971 tokens) and 151 (3,688 tokens) of 160 in this release. The replies are worded differently in each release, and a difference of ten
+tokens is about what chance gives; we have not shown that with more prompts. Longer prompts are not judged.
 
 This checks that the kernels compute the model correctly, not how good the model is: for quality benchmarks of the quant, see its author's README. We have
 not run those here. Tool: `ds4/judge_replies.py`.
@@ -139,8 +138,8 @@ In `scripts/local.sh` or the environment; all of them are in `scripts/config.sh`
   Loom package has the same programs.
 - 24 of 24 fresh starts passed a ten-request check, after a bug that had crashed about one start in five was fixed (`tools/check_assumes.py` found it).
 - The same long greedy prompt gives the same reply after a restart.
-- Pictures: 14 questions with known answers (shapes, text, a chart, wide and tall pictures, two pictures in order, a follow-up, a picture across the
-  4,096-token border), three rounds on one server: `tools/image_check.py`. These checks missed the bug named at the top: 7 of 40 other picture replies broke off. Text replies are the same with and without `VISION`.
+- Pictures (`tools/image_check.py`): 14 questions with known answers (shapes, text, a chart, wide and tall pictures, two pictures in order, a follow-up, a
+  picture across the 4,096-token border) and free descriptions of 40 random drawings, on two fresh servers. Text replies are the same with and without `VISION`.
 - **Not tested:** photos and other real pictures, WebP and GIF, a full install on an empty disk in one go, other Strix Halo machines, and prompts past 262K tokens.
 
 ## Troubleshooting

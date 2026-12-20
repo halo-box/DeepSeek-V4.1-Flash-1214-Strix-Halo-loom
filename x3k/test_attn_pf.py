@@ -100,7 +100,7 @@ def main(ratio, T=600):
   %qo{e} = check.generate.fill value(0.0) : {t['qh']}
   kernel.launch @x3rt_epi_n32768_s1[%t{e}](%q{e}, %svh, %qe{e}, %t{e}, %c32768, %rof, %rof) : [index]({t['q']}, {_t([32768], "f16")}, {t['o']}, index, index, index, index)
   kernel.launch @ds4_rope_64x512_{tab}[%t{e}](%qe{e}, %info{e}, %hi, %lo, %t{e}) : [index]({t['o']}, {t['info']}, {H}, {H}, index)
-  kernel.launch @ds4_q_fin[%t{e}](%q{e}, %svh, %info{e}, %hi, %lo, %qo{e}, %t{e}) : [index]({t['q']}, {_t([32768], "f16")}, {t['info']}, {H}, {H}, {t['qh']}, index)
+  kernel.launch @ds4_q_fin[%t{e}](%qh{e}, %svh, %info{e}, %hi, %lo, %qo{e}, %t{e}) : [index]({t['qh']}, {_t([32768], "f16")}, {t['info']}, {H}, {H}, {t['qh']}, index)
   check.file.write.npy value(%qe{e}) path("qe{e}.npy") mode(always) : {t['o']}
   check.file.write.npy value(%qo{e}) path("qo{e}.npy") mode(always) : {t['qh']}
   check.file.write.npy value(%oa{e}) path("oa{e}.npy") mode(always) : {t['o']}

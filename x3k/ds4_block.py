@@ -67,14 +67,14 @@ class Ctx:
         tile = self.gemm and not small and k % 64 == 0 and xg.big_tile(n, k)
         if tile:
             bm, bn = tile
-            self.kernels |= {("act_h", k), ("x3gb", k2, bm, bn), ("epi", n, 1)}
+            self.kernels |= {("act_h", k), ("x3gb", k2, bm, bn), ("epih", n)}
             self.emit("  scf.if %gbig {")
             if self.strip_linear:
                 self.strips({}, lambda: self.linear_strip(name, x, k, n, y, (xs, xoff), (ys, yoff), acc))
             else:
                 self.launch(f"x3rt_act_k{k}_h", "%t", [x, self.W(name + ".suh"), "%xr", "%t", xs, xoff])
                 self.gemm_tile(name, k, n, "%xr")
-                self.launch(f"x3rt_epi_n{n}_s1", "%t", ["%part", self.W(name + ".svh"), y, "%t", ys, acc, yoff])
+                self.launch(f"x3rt_epi_n{n}_s1_h", "%t", ["%part", self.W(name + ".svh"), y, "%t", ys, acc, yoff])
             self.emit("  } else {")
         self.launch(f"x3rt_act_k{k}", "%t", [x, self.W(name + ".suh"), "%xr", "%t", xs, xoff])
         self.matvec(n, k, s, k2, ["%xr", self.W(name + ".trellis"), "%part"], [self.W(name + ".svh"), y, "%t", ys, acc, yoff])
@@ -82,7 +82,7 @@ class Ctx:
             self.emit("  }")
 
     def gemm_tile(self, name, k, n, xr, grid="%t64", rows="%t64"):
-        """The big-tile GEMM alone: f16 rows xr [rows][k] -> %part f32 [rows][n]."""
+        """The big-tile GEMM alone: f16 rows xr [rows][k] -> %part f16 [rows][n]."""
         k2 = self.k2_of(name)
         bm, bn = xg.big_tile(n, k)
         self.consts(k, n)
@@ -114,7 +114,7 @@ class Ctx:
     def linear_strip(self, name, x, k, n, y, xw=None, yw=None, acc="%c0x"):
         """The big-tile path of linear over one strip. xw / yw: (row stride, offset) of x / y when they hold the epoch's rows, None when they
         hold the strip's; y None: the result stays in %part."""
-        self.kernels |= {("act_h", k), ("epi", n, 1)}
+        self.kernels |= {("act_h", k), ("epih", n)}
         self.consts(k, n)
         self.strip_count += 1
         at = []
@@ -125,7 +125,7 @@ class Ctx:
         self.launch(f"x3rt_act_k{k}_h", "%gs", [x, self.W(name + ".suh"), "%xr", "%ts", *at[0]])
         self.gemm_tile(name, k, n, "%xr", "%gs64", "%ts64")
         if y:
-            self.launch(f"x3rt_epi_n{n}_s1", "%gs", ["%part", self.W(name + ".svh"), y, "%ts", at[1][0], acc, at[1][1]])
+            self.launch(f"x3rt_epi_n{n}_s1_h", "%gs", ["%part", self.W(name + ".svh"), y, "%ts", at[1][0], acc, at[1][1]])
 
     def matvec(self, n, k, s, k2, bufs, out, G=1):
         """Matvec and epilogue. One weight pass per 4 rows; from 5 rows on one per 16 (per 8 for shapes off the 256 x 64 tile). live: rows
@@ -260,7 +260,7 @@ def attention(ctx, L, compress=True):
         tr, suh, svh = (W(f"{wn}.{part}") for part in ("trellis", "suh", "svh"))
         sl = [W(f"{p}.wo_a.slice.{g}.{part}") for g in range(G) for part in ("suh", "svh")]
         s = splits(1024, 4096)
-        ctx.kernels |= {("x3gbg", k2, bm, bn), ("epi", 1024, 1), ("touch", 1 + G), ("touch", len(sl)), ("attn_pf",),
+        ctx.kernels |= {("x3gbg", k2, bm, bn), ("epih", 1024), ("touch", 1 + G), ("touch", len(sl)), ("attn_pf",),
                         ("act_g", 4096, G), ("mv_g", 1024, 4096, s, G), ("epi_g", 1024, s, G)}
 
         def strip():
@@ -270,7 +270,7 @@ def attention(ctx, L, compress=True):
             for g in range(G):
                 ctx.emit(f"  kernel.launch @{xg.big_name(k2, bm, bn)}_grp[%gs64, %c1024x](%ts64, %c4096x, %c1024x, %xo{g}, {tr}, %part, %c{g}x) : "
                          f"[index, index](index, index, index, buffer, {ctx.TY(tr)}, buffer, index)")
-                ctx.launch("x3rt_epi_n1024_s1", "%gs", ["%part", sl[2 * g + 1], "%ya", "%ts", "%c8192x", "%c0x", f"%c{g * 1024}x"])
+                ctx.launch("x3rt_epi_n1024_s1_h", "%gs", ["%part", sl[2 * g + 1], "%ya", "%ts", "%c8192x", "%c0x", f"%c{g * 1024}x"])
             ctx.linear_strip(p + ".wo_b", "%ya", 8192, 5120, "%y", None, ("%c5120x", "%c0x"))
         ctx.emit("  scf.if %gbig {")
         ctx.strips({"info_s": ("%info", None, 16), "sel_s": ("%residual", "%sel_abs", 2048)}, strip)
@@ -300,9 +300,9 @@ def kernels_text(ctx):
     import gen_x3rt as rt
     import gen_ds4attn as A
     out = [gen_exl3.target(), A.offsets()]
-    for kd in sorted(k for k in ctx.kernels if k[0] in ("act", "act_h", "mv", "epi")):
+    for kd in sorted(k for k in ctx.kernels if k[0] in ("act", "act_h", "mv", "epi", "epih")):
         out.append({"act": lambda k: rt.act(k[1]), "act_h": lambda k: rt.act(k[1], True), "mv": lambda k: rt.mv(k[1], k[2], k[3]),
-                    "epi": lambda k: rt.epi(k[1], k[2])}[kd[0]](kd))
+                    "epi": lambda k: rt.epi(k[1], k[2]), "epih": lambda k: rt.epi(k[1], 1, half=True)}[kd[0]](kd))
     out.append(m16.library(ctx.kernels))
     for _, k2, bm, bn in sorted(k for k in ctx.kernels if k[0] == "x3gb"):
         out.append(xg.gemm_big(k2, bm, bn))

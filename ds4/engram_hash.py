@@ -82,15 +82,18 @@ class NgramHasher:
         self.offsets = np.concatenate([np.zeros((flat.shape[0], 1), np.int64), np.cumsum(flat, 1)[:, :-1]], 1)
         self.mult = multipliers(cfg["engram_layer_ids"], cfg["engram_max_ngram_size"], vocab)
 
-    def __call__(self, ids):
-        """ids [S] -> hash ids [S, n_layers, (max_ngram - 1) * n_heads]."""
+    def __call__(self, ids, dead=None):
+        """ids [S] -> hash ids [S, n_layers, (max_ngram - 1) * n_heads]. dead [S]: tokens (image spans) no n-gram reaches across."""
         comp = self.map[np.asarray(ids)]
         s = comp.shape[0]
         pos = np.arange(s)
-        toks = []
+        toks, blocked = [], np.zeros(s, bool)
         for shift in range(self.cfg["engram_max_ngram_size"]):
             src = comp[np.clip(pos - shift, 0, None)]
-            toks.append(np.where(pos < shift, self.pad, src))
+            blocked |= pos < shift
+            if dead is not None:
+                blocked |= dead[np.clip(pos - shift, 0, None)]
+            toks.append(np.where(blocked, self.pad, src))
         toks = np.stack(toks, -1)
         prod = toks[:, None, :] * self.mult[None]
         rolling, out = prod[..., 0], []

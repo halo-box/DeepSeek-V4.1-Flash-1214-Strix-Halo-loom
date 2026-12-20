@@ -9,6 +9,7 @@ at most 2^-16), one WMMA per part, f32 accumulators.
   ds4_hc_boundary_{fb|bb|bf}, ds4_hc_post_b: the streams in bf16 on the way in and / or out (b), as in the official model and
       TensorFold. A bf16 stream lies in the first half of its f32 row, so rows never overlap. dots and h come from the rounded streams.
 """
+import gen_exl3 as gx
 from gen_ds4k import E, EPS_NORM, H, HC, MIXN, WG, _k, _wave_sum
 
 
@@ -53,10 +54,7 @@ def router_scores_mm(m=32):
     out = []
     for r, c in keys:
         q = f"{r}{c}"
-        out.append(f"""  %big{q} = vector.cmpf ogt, %o{q}, %v20 : vector<8xf32> -> vector<8xi1>
-  %ex{q} = vector.expf<afn> %o{q} : vector<8xf32> %ep{q} = vector.addf %ex{q}, %v1 : vector<8xf32> %lg{q} = vector.logf<afn> %ep{q} : vector<8xf32>
-  %sp{q} = vector.select %big{q}, %o{q}, %lg{q} : vector<8xf32>
-  %sq{q} = vector.sqrtf %sp{q} : vector<8xf32>
+        out.append(f"""{gx.softplus(f"%o{q}", f"%sp{q}", ty="vector<8xf32>")}  %sq{q} = vector.sqrtf %sp{q} : vector<8xf32>
 """)
         for e in range(8):
             out.append(f"""  %te{q}_{e}c = index.constant {16 * r + 2 * e} : index %te{q}_{e}s = index.add %te{q}_{e}c, %lhalf : index %te{q}_{e} = index.add %tok0, %te{q}_{e}s : index

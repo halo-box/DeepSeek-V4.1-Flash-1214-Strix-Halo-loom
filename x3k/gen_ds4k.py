@@ -7,6 +7,8 @@ Residual: x [t][HC][H] f32 (HC = 4 streams). Mixer coefficients per token: mix [
   ds4_hc_pre(t)(x, mix, which i32 (0: this mix's pre), w bf16 [H], h f32 [t][H])   h = rmsnorm(sum_s pre_s x_s) * w
   ds4_hc_post(t)(x, y f32 [t][H], mix, x)                             x_k = post_k y + sum_j comb[j][k] x_j (in place)
 """
+import gen_exl3 as gx
+
 H, HC, MIXN = 5120, 4, 24
 EPS_NORM = 1e-20
 HC_EPS = 1e-6
@@ -304,10 +306,7 @@ def router(topp=TOPP):
     # scores -> sqrt(softplus) in place, then 6 rounds of argmax over (score + bias) excluding picked ones
     body.append(f"""    scf.for %e = [%c0 to %cE step %c1y] {{
       %lg = view.load %sv[%e] : view<{E}xf32> -> f32
-      %big = scalar.cmpf ogt, %lg, %f20 : f32
-      %ex = scalar.expf<afn> %lg : f32 %ex1 = scalar.addf %ex, %f1 : f32 %sp0 = scalar.logf<afn> %ex1 : f32
-      %sp = scf.select %big, %lg, %sp0 : f32
-      %sq = scalar.sqrtf %sp : f32
+{gx.softplus("%lg", "%sp", "      ")}      %sq = scalar.sqrtf %sp : f32
       view.store %sq, %sv[%e] : f32, view<{E}xf32>
       %bb = view.load %bv[%e] : view<{E}xf32> -> f32 %sqb = scalar.addf %sq, %bb : f32
       view.store %sqb, %sbv[%e] : f32, view<{E}xf32>
@@ -762,10 +761,7 @@ kernel.def target(@x3_w32) export("ds4_router_scores") @ds4_router_scores(%t: in
   %wr16 = vector.load %wv[%row, %lane, %c0] : view<{E}x32x{per}xbf16> -> vector<{per}xbf16>
   %wr = vector.extf %wr16 : vector<{per}xbf16> to vector<{per}xf32>
 {_dot("%wr", "%xx", per, "dd")}{_wave_sum("%dd", "rs")}  %f1 = scalar.constant 1.0 : f32 %f20 = scalar.constant 20.0 : f32
-  %big = scalar.cmpf ogt, %rs, %f20 : f32
-  %ex = scalar.expf<afn> %rs : f32 %ex1 = scalar.addf %ex, %f1 : f32 %sp0 = scalar.logf<afn> %ex1 : f32
-  %sp = scf.select %big, %rs, %sp0 : f32
-  %sq = scalar.sqrtf %sp : f32
+{gx.softplus("%rs", "%sp")}  %sq = scalar.sqrtf %sp : f32
   %l0 = index.cmp eq, %lane, %c0 : index
   scf.if %l0 {{
     %sv = buffer.view %sc[%o0] : buffer -> view<[%t]x{E}xf32>

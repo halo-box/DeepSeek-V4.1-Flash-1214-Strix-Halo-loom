@@ -173,16 +173,18 @@ def mv(n, k, splits, rates=DENSE, mb=MB, live=False):
     return _head(name, [("xr", "buffer"), ("w", "buffer"), ("part", "buffer"), ("t", "index"), ("k2", "index")] + ([("info", "buffer")] if live else []), grid) + body
 
 
-def epi(n, splits):
-    """y[t][n] (row stride ys elements) = svh * H128(sum_s part[s][t]) / sqrt(128); acc != 0 adds into y."""
+def epi(n, splits, half=False):
+    """y[t][n] (row stride ys elements) = svh * H128(sum_s part[s][t]) / sqrt(128); acc != 0 adds into y. half: part is f16 (gen_x3gemm.gemm_big)."""
     nb = n // 128
-    name = f"x3rt_epi_n{n}_s{splits}"
+    name = f"x3rt_epi_n{n}_s{splits}" + ("_h" if half else "")
     grid = f"""  %cnb = index.constant {nb} : index %tot = index.mul %t, %cnb : index %tp = index.add %tot, %c7 : index
   %wgs = index.div %tp, %c8 : index
   kernel.launch.config workgroups(%wgs, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index"""
     sums, cur = [], None
+    ty = "f16" if half else "f32"
     for s in range(splits):
-        sums.append(f"    %csp{s} = index.constant {s} : index %p{s} = vector.load %pv[%csp{s}, %row, %kb, %lane, %c0] : view<{splits}x[%t]x{nb}x32x4xf32> -> vector<4xf32>")
+        sums.append(f"    %csp{s} = index.constant {s} : index %p{s}{'h' if half else ''} = vector.load %pv[%csp{s}, %row, %kb, %lane, %c0] : view<{splits}x[%t]x{nb}x32x4x{ty}> -> vector<4x{ty}>"
+                    + (f" %p{s} = vector.extf %p{s}h : vector<4xf16> to vector<4xf32>" if half else ""))
         if cur is None:
             cur = f"%p{s}"
         else:
@@ -196,7 +198,7 @@ def epi(n, splits):
     %blk = index.assume %blk_r [range(%blk_r, 0, 1048575), lt(%blk_r, %tot)] : index
     %row_r = index.div %blk, %cnb : index %row = index.assume %row_r [range(%row_r, 0, 8191), lt(%row_r, %t)] : index
     %kb = index.rem %blk, %cnb : index
-    %pv = buffer.view %part[%o0] : buffer -> view<{splits}x[%t]x{nb}x32x4xf32>
+    %pv = buffer.view %part[%o0] : buffer -> view<{splits}x[%t]x{nb}x32x4x{ty}>
 {chr(10).join(sums)}
     %svv = buffer.view %svh[%o0] : buffer -> view<{nb}x32x4xf16>
     %sv16 = vector.load %svv[%kb, %lane, %c0] : view<{nb}x32x4xf16> -> vector<4xf16>
