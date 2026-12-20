@@ -16,7 +16,9 @@ It is built on [Mia's AI Lab's One-DGX-Spark recipe](https://github.com/MiaAI-La
 and loom-fun's: see [CREDITS.md](CREDITS.md).
 
 - **One command:** `./start.sh` prepares and starts, `./stop.sh` stops.
-- **Images:** up to 4 a request (PNG, JPEG, WebP, GIF), sent as `image_url` parts. `VISION=0` turns them off.
+- **Images (known bug, do not rely on them yet):** up to 4 a request (PNG, JPEG, WebP, GIF), sent as `image_url` parts. About one reply in six to a question
+  about a picture breaks off in the middle of a sentence, often after the word "there", and then generates nothing visible up to `max_tokens` (7 of 40 in
+  our test). We are looking for the cause. Replies to text are not affected in our tests. `VISION=0` turns image input off.
 
 ---
 
@@ -138,7 +140,7 @@ In `scripts/local.sh` or the environment; all of them are in `scripts/config.sh`
 - 24 of 24 fresh starts passed a ten-request check, after a bug that had crashed about one start in five was fixed (`tools/check_assumes.py` found it).
 - The same long greedy prompt gives the same reply after a restart.
 - Pictures: 14 questions with known answers (shapes, text, a chart, wide and tall pictures, two pictures in order, a follow-up, a picture across the
-  4,096-token border), three rounds on one server: `tools/image_check.py`. Text replies are the same with and without `VISION`.
+  4,096-token border), three rounds on one server: `tools/image_check.py`. These checks missed the bug named at the top: 7 of 40 other picture replies broke off. Text replies are the same with and without `VISION`.
 - **Not tested:** photos and other real pictures, WebP and GIF, a full install on an empty disk in one go, other Strix Halo machines, and prompts past 262K tokens.
 
 ## Troubleshooting
