@@ -128,3 +128,33 @@ reference model itself changed its choice between seeds. `ds4/judge_replies.py` 
   layer; served +3.2% on real text (1.3 to 4.7), +1% on sparkDash's filler.
 - No gain: reading a row's input once for w1 and w3; 128-column tiles for the 16-row class.
 - No gain: 256-row expert tiles (74.8 against 72.5 ms); DSpark drafting with several streams, also with new step costs (x3 46 against 51).
+
+## Loom 0.3.1.dev0 (main at 5989ff9ae, 2026-12-19) against 0.3.0
+
+Same package, two fresh servers each, alternating. Not adopted.
+- Better: with a full prefix cache a new shared system prompt of 12K tokens is reused up to 8,192 tokens, 0.3.0 stops at 4,096 (issues #3561, #3590).
+  Decode +0.5 to 2%.
+- Worse: prefill 1,274 against 1,390 tok/s at 4K, 1,326 against 1,372 at 8K, 1,335 against 1,353 at 16K, equal at 32K: about 0.25 s more a request.
+- Wrong: the first picture question after a fresh start got a reply cut off after five words. Cause not known.
+- Greedy replies differ from 0.3.0's on all five test prompts (each version repeats its own); not judged.
+
+## Where a drafted round's time goes (two streams, served, 2026-12-20)
+
+Forced widths (`DSP_COST`), tokens counted from the stream (the server's epoch counter also counts read-ahead hints):
+| | ms a round | tok/s |
+|---|---|---|
+| no drafter (the default at two streams) | 48 | 41.6 |
+| drafter on, no draft used | 70.6 | 28.3 |
+| 5.3 rows, 43% of the drafts kept | 92 | 37.2 |
+| 7.9 rows, 31% kept | 104 | 36.8 |
+
+- Two streams lose on the fixed 22 ms, not on the width. About 6 ms of it are the dense reads: `Ctx.matvec` takes the 16-row kernel from 5 packet rows
+  on, however few are live (per layer, 2 live: 4-row loops 528 us, 16-row kernel 673; 4 live: 587 against 673). The rest was not split up.
+- One stream pays this too (packets of 8 rows, mostly 1 to 4 live): ~58-75 us a layer, 2.5 to 3 ms of a 48 to 72 ms round. A choice by live rows needs
+  indirect grids for both kernels; an empty launch costs up to ~5 us, so the two should share one epilogue.
+- **Done for the second point**: `%gnl` / `%gwl` give a step's weight reads to the 4-row loops or the 16-row kernel by its live rows, both with one epilogue.
+  Same text, greedy, one stream: 26.4 -> 28.4, 31.0 -> 32.2, 44.6 -> 45.8 tok/s; 36 sampled texts: median 28.9 -> 30.1.
+- Two streams after that: 68.9 ms at 2 rows, 87 at 4.3, 96 at 6.1, 104 at 7.9; with packets of 4 rows a stream (`--draft-depth 3`) 64.6, 83, 100.
+  At best 39.5 tok/s against 41.5 without drafts. About 16 ms a round are left for the drafter; at zero it would be ~48 tok/s. Dropped.
+- A mean over sampled texts misleads: one reply that repeated itself ran at 78 tok/s. Use medians, or the same greedy text.
+- `ROUND_MS` from 5 rows on is older than the 16-row kernel.

@@ -37,6 +37,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "x3k"))
 import gen_engram  # noqa: E402
+import gen_x3mm16  # noqa: E402
 import gen_ds4tail  # noqa: E402
 import gen_ds4  # noqa: E402
 
@@ -609,7 +610,7 @@ def main(pkg, tokenizer):
     llm = (p / "llm.loom").read_text()
     control = (p / "control.loom").read_text()
     lay = Layout("@plain_epoch(" in control)
-    (p / "llm.loom").write_text(patch_llm(llm, tm.nbytes, ipad, lay.drafted and AHEAD))
+    (p / "llm.loom").write_text(gen_x3mm16.place_grids(patch_llm(llm, tm.nbytes, ipad, lay.drafted and AHEAD)))
     (p / "storage.loom").write_text(patch_storage((p / "storage.loom").read_text(), lay))
     (p / "prepare.loom").write_text(patch_prepare((p / "prepare.loom").read_text(), lay))
     (p / "control.loom").write_text(patch_control(control, lay, (p / "vision_control.loom").exists()))

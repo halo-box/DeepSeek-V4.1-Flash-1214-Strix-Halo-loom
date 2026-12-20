@@ -39,6 +39,7 @@ def cfg():
 
 class Ctx:
     live = False
+    narrow = False
     strip_linear = False   # linear runs its act -> GEMM -> epi chain in strips
     strip_count = 0
 
@@ -128,7 +129,7 @@ class Ctx:
 
     def matvec(self, n, k, s, k2, bufs, out, G=1):
         """Matvec and epilogue. One weight pass per 4 rows; from 5 rows on one per 16 (per 8 for shapes off the 256 x 64 tile). live: rows
-        past the epoch's last live one are not computed. bufs: xr, trellis, part; out: the epilogue's arguments after part."""
+        past the epoch's last live one are not computed. narrow: at most 4 live rows take the 4-row loops, whatever the epoch's shape (%gnl, %gwl). bufs: xr, trellis, part; out: the epilogue's arguments after part."""
         info = ["%info"] if self.live else []
         sfx = "_lv" if self.live else ""
         g = f"_g{G}" if G > 1 else ""
@@ -140,7 +141,12 @@ class Ctx:
             self.consts(k, n)
             self.kernels |= {("mm16", k2, s, G, self.live), ("epi16", n, s, G)}
             vals = ["%t", f"%c{k}x", f"%c{n}x", *bufs, *info]
-            self.emit(f"  kernel.launch @{m16.name(k2, s, G, self.live)}[%t, %c{n}x]({', '.join(vals)}) : [index, index]({', '.join(self.TY(v) for v in vals)})")
+            grid = "%t"
+            if self.narrow:
+                grid = "%gwl"
+                self.kernels.add(("mv16", n, k, s, G))
+                self.launch(m16.narrow_name(n, k, s, G), "%gnl", args)
+            self.emit(f"  kernel.launch @{m16.name(k2, s, G, self.live)}[{grid}, %c{n}x]({', '.join(vals)}) : [index, index]({', '.join(self.TY(v) for v in vals)})")
             epi("epi16")
         else:
             self.launch(kern + "_b8" + sfx, "%t", args)

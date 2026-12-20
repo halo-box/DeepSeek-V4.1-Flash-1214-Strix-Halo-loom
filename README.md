@@ -5,7 +5,8 @@
 Serves the full **DeepSeek-V4.1-Flash-1214** from a single 128 GB AMD Strix Halo (`gfx1151`) through an OpenAI-compatible API: DSpark speculative
 decoding and copy drafting, image input, a 1,048,576-token context and four conversations at once.
 
-> **Status: second release, 2026-12-20:** image input, faster prefill, and a memory guard that counts what the GPU can really use. Measured on one machine.
+> **Status: third release, 2026-12-20:** one conversation generates 4% faster. The second release brought image input, faster prefill and a memory guard that
+> counts what the GPU can really use. Measured on one machine.
 >
 > **On Ubuntu 26.04, boot with `kho=off`** (see [Requirements](#requirements)): the kernel otherwise keeps 8.7 GiB that the GPU cannot use, and the server does not start.
 
@@ -27,13 +28,14 @@ Measured with the functions of [sparkDash](https://github.com/MiaAI-Lab/sparkDas
 
 | Concurrency | Aggregate (tok/s) | Per stream (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| **x1** | **31.1** | 31.1 | `466 ms` |
+| **x1** | **30.1** | 30.1 | `466 ms` |
 | **x2** | **41.5** | 20.7 | `577 ms` |
 | **x3** | **51.1** | 17.0 | `622 ms` |
 | **x4** | **61.8** | 15.5 | `767 ms` |
 
-x1 is the mean of 30 runs between 26.7 and 36.9: the sampled text decides how many drafts are accepted. (An earlier version of this page said 34.4, from fewer runs.) Two to four streams run without drafts, which is faster
-here. Greedy, thinking off, one stream: 29 tok/s on prose, 43 on code, 77 repeating a file.
+x1 is the median of 36 runs between 27.1 and 36.7: the sampled text decides how many drafts are accepted. The release before gives 28.9 on the same test;
+earlier versions of this page said 34.4 and 31.1, from fewer runs. Two to four streams run without drafts, which is faster here. Greedy, thinking off, one
+stream: 28 to 32 tok/s on prose, 46 on code; 77 repeating a file (first release).
 
 ### Prefill: sparkDash (4K to 256K)
 
@@ -60,11 +62,12 @@ inference code including its cache compression. How often is the served token al
 
 | Six prompts of 14 to 3,688 tokens | First choices |
 | --- | ---: |
-| This release, drafting on | 935 of 956 (97.8%) |
+| This release, drafting on | 941 of 960 (98.0%) |
+| Second release, drafting on | 935 of 956 (97.8%) |
 | First release, drafting on | 928 of 956 (97.1%) |
 | First release, drafting off | 937 of 957 (97.9%) |
 
-The two long prompts score lowest: 153 (971 tokens) and 155 (3,688 tokens) of 160 in this release. Differences this small are rounding on near ties. Longer
+The two long prompts: 155 (971 tokens) and 157 (3,688 tokens) of 160 in this release. Differences this small are rounding on near ties. Longer
 prompts are not judged.
 
 This checks that the kernels compute the model correctly, not how good the model is: for quality benchmarks of the quant, see its author's README. We have

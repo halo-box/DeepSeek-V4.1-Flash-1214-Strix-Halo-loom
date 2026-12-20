@@ -9,6 +9,7 @@ weight read costs.
 """
 import re
 
+import gen_exl3 as gx
 import gen_x3gemm as xg
 import gen_x3rt as rt
 
@@ -119,6 +120,49 @@ def epi16(n, S, G=1):
     return s[:j] + rows16("%t", "%t16") + "\n" + s[j:]
 
 
+def narrow_name(n, k, S, G=1):
+    return f"x3rt_mv_n{n}_k{k}_s{S}" + (f"_g{G}" if G > 1 else "") + "_lv16"
+
+
+def narrow(n, k, S, G=1):
+    """gen_x3rt's 4-row matvec with matvec's part stride (t16): the same step with at most 4 live rows reads the weights faster through it."""
+    s = rt.mv_g(n, k, S, G, mb=4, live=True) if G > 1 else rt.mv(n, k, S, mb=4, live=True)
+    old = f"view<{S * G}x[%t]x{n}xf32>"
+    assert old in s
+    s = s.replace(old, f"view<{S * G}x[%t16]x{n}xf32>").replace(narrow_name(n, k, S, G)[:-2], narrow_name(n, k, S, G))
+    s = re.sub(r"(%trs\d+ = index\.assume [^\n]*lt\(%tr\d+, %t)\)", r"\g<1>16)", s)
+    i = s.index("\n", s.index("  %t = index.assume %t_arg")) + 1
+    return gx.to_w64(s[:i] + rows16("%t", "%t16") + "\n" + s[i:])
+
+
+def live_grids():
+    """The grid of narrow (t when no row past the 4th is live, else 0) and of matvec (the other way round)."""
+    return "".join(f"""
+func.def readonly inline @x3m16_{name}(%info: buffer, %t: index) -> (index) {{
+  %c0 = index.constant 0 : index %c1 = index.constant 1 : index %c2 = index.constant 2 : index %c4 = index.constant 4 : index %o0 = index.constant 0 : offset %i0 = scalar.constant 0 : i32
+  %v = buffer.view %info[%o0] : buffer -> view<64x4xi32> %c64 = index.constant 64 : index %end = index.min %t, %c64 : index
+  %n = scf.for %r = [%c4 to %end step %c1](%seen = %i0 : i32) -> (i32) {{
+    %rb = index.assume %r [range(%r, 4, 63)] : index %on = view.load %v[%rb, %c2] : view<64x4xi32> -> i32 %next = scalar.ori %seen, %on : i32
+    scf.yield %next : i32
+  }}
+  %is = scalar.cmpi {cmp}, %n, %i0 : i32 %g = scf.select %is, %t, %c0 : index
+  func.return %g : index
+}}
+""" for name, cmp in (("narrow", "eq"), ("wide", "ne")))
+
+
+def place_grids(text):
+    """Defines %gnl and %gwl after the first launch that fills %info, in every program that uses them."""
+    out = []
+    for part in re.split(r"(?m)^(?=command\.def )", text):
+        if "[%gnl]" in part:
+            m = re.search(r"  kernel\.launch @g_token_info\[%t\]\([^\n]*, %info\)[^\n]*\n", part)
+            part = part[:m.end()] + "".join(f"  %{g} = func.call readonly @x3m16_{n}(%info, %t) : (buffer, index) -> (index)\n" for g, n in (("gnl", "narrow"), ("gwl", "wide"))) + part[m.end():]
+        out.append(part)
+    return "".join(out)
+
+
 def library(kernels):
     """The kernels of a Ctx.kernels set: ("mm16", k2, S, G, live) and ("epi16", n, S, G)."""
-    return "".join([matvec(*k[1:]) for k in sorted(k for k in kernels if k[0] == "mm16")] + [epi16(*k[1:]) for k in sorted(k for k in kernels if k[0] == "epi16")])
+    return "".join([matvec(*k[1:]) for k in sorted(k for k in kernels if k[0] == "mm16")] + [epi16(*k[1:]) for k in sorted(k for k in kernels if k[0] == "epi16")]
+                   + [narrow(*k[1:]) for k in sorted(k for k in kernels if k[0] == "mv16")] + ([live_grids()] if any(k[0] == "mv16" for k in kernels) else []))

@@ -267,6 +267,7 @@ def program_parts(gl):
     def ctx():
         c = ds4_block.Ctx(W, TY, k2_of, None, gemm=True)
         c.live = c.strip_linear = True
+        c.narrow = DRAFTED
         return c
 
     NAMES = view_names()

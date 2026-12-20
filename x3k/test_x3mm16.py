@@ -1,5 +1,6 @@
 """GPU check and timing of the 16-row WMMA matvec (act -> x3m16 -> epi16) on real tensors, beside the 8-row decode matvec.
-usage: test_x3mm16.py TENSOR S T [T ...]; env LIVE=n (the _lv form, rows from n on dead), G=8 (TENSOR ends in .slice.0: its slices, grouped)"""
+usage: test_x3mm16.py TENSOR S T [T ...]; env LIVE=n (the _lv form, rows from n on dead), G=8 (TENSOR ends in .slice.0: its slices, grouped),
+NARROW=1 (the 4-row kernel of steps with few live rows, with LIVE up to 4)"""
 import json
 import os
 import subprocess
@@ -61,10 +62,12 @@ def main(tensor, S, T):
     part = lambda v: f"  %p = check.generate.fill value({v}) : {P}\n"
     tail, ty = (", %info", f", {I}") if live else ("", "")
     new = f"  kernel.launch @{m16.name(k2, S, G, bool(live))}[%t, %ns](%t, %ks, %ns, %xr, %w, %p{tail}) : [index, index](index, index, index, {X}, {W}, {P}{ty})\n"
+    if os.environ.get("NARROW"):
+        new = f"  kernel.launch @{m16.narrow_name(n, k, S, G)}[%t](%xr, %w, %p, %t, %k2, %info) : [index]({X}, {W}, {P}, index, index, {I})\n"
     old = f"  kernel.launch @x3rt_mv_n{n}_k{k}_s{S}{g}_b8_lv[%t](%xr, %w, %p, %t, %k2, %info) : [index]({X}, {W}, {P}, index, index, {I})\n"
     fill = f"  %xr = check.generate.fill value(0.5) : {X}\n"
     act, mv = (rt.act_g(k, G), rt.mv_g(n, k, S, G, mb=8, live=True)) if G > 1 else (rt.act(k), rt.mv(n, k, S, mb=8, live=True))
-    head = (gen_ds4k.TGT + act + m16.matvec(k2, S, G, bool(live)) + m16.epi16(n, S, G) + gen_exl3.target64() + gen_gmv3.hash_fn(64) + gen_exl3.to_w64(mv))
+    head = (gen_ds4k.TGT + act + m16.matvec(k2, S, G, bool(live)) + m16.epi16(n, S, G) + gen_exl3.target64() + gen_gmv3.hash_fn(64) + gen_exl3.to_w64(mv) + m16.narrow(n, k, S, G))
     ok = f"""check.case public @ok {{
 {consts}{part(7.0)}  %x = check.file.read.npy path("x.npy") : {X}
   %suh = check.file.read.npy path("suh.npy") : {SU}
