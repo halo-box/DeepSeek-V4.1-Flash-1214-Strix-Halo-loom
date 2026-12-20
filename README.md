@@ -68,8 +68,9 @@ inference code including its cache compression. How often is the served token al
 | First release, drafting on | 928 of 956 (97.1%) |
 | First release, drafting off | 937 of 957 (97.9%) |
 
-The two long prompts: 149 (971 tokens) and 151 (3,688 tokens) of 160 in this release. The replies are worded differently in each release, and a difference of ten
-tokens is about what chance gives; we have not shown that with more prompts. Longer prompts are not judged.
+The two long prompts: 149 (971 tokens) and 151 (3,688 tokens) of 160 in this release. That this release scores lower than the one before is chance: on ten other
+prompts (15 to 1,000 tokens), the build just before its main change gives 1,558 of 1,600 first choices (97.4%) and this release 1,560 (97.5%). Longer prompts are not
+judged.
 
 This checks that the kernels compute the model correctly, not how good the model is: for quality benchmarks of the quant, see its author's README. We have
 not run those here. Tool: `ds4/judge_replies.py`.
