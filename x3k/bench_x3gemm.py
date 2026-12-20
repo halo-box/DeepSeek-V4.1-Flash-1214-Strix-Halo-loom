@@ -21,7 +21,7 @@ def _t(shape, dt):
 def run(n, k, k2, rows, tn="64"):
     big = "x" in tn
     wb = (k // 16) * (n // 16) * 16 * k2
-    W, X, Y = _t([wb // 4], "i32"), _t([rows, k], "f16" if big else "f32"), _t([rows, n], "f32")
+    W, X, Y = _t([wb // 4], "i32"), _t([rows, k], "f16" if big else "f32"), _t([rows, n], "f16" if big else "f32")
     name = f"x3g_n{n}_k{k}_r{k2}_m{rows}_w{tn}" + os.environ.get("ABL", "").replace(",", "_")
     abl = os.environ.get("ABL", "")
     if big:
@@ -29,7 +29,7 @@ def run(n, k, k2, rows, tn="64"):
         gk, gname = xg.gemm_big(k2, bm, bn, abl), xg.big_name(k2, bm, bn)
     else:
         gk, gname = xg.gemm(k2, int(tn), abl), xg.name(k2, int(tn))
-    src = xg.target() + gk + f"""check.case public @{name} {{
+    src = xg.target() + __import__("gen_gmv3").hash_fn(32) + gk + f"""check.case public @{name} {{
   %t = check.literal value({rows}) : index %ks = check.literal value({k}) : index %ns = check.literal value({n}) : index
   %w = check.generate.fill value(1431655765) : {W}
   %x = check.generate.fill value(0.5) : {X}

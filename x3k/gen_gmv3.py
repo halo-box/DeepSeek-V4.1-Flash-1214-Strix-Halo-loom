@@ -23,7 +23,7 @@ def hash_fn(wave=64):
     state times its high half added to the upper 16 bits. Source-level multiplies become the quarter-rate v_mul_lo_u32."""
     v = "reg<amdgpu.vgpr>"
     return f"""
-low.func.def target<amdgpu.gfx11.generic.core>(@x3_w{wave}) @x3_hash{wave}(%s: {v}) -> ({v}) {{
+low.func.def inline target<amdgpu.gfx11.generic.core>(@x3_w{wave}) @x3_hash{wave}(%s: {v}) -> ({v}) {{
   %k = low.const<amdgpu.s_mov_b32> {{imm32 = {gx.MUL1 & 0xFFFF}}} : reg<amdgpu.sgpr>
   %p = low.op<amdgpu.v_mul_u32_u24>(%k, %s) : (reg<amdgpu.sgpr>, {v}) -> {v}
   %x = low.op<amdgpu.v_pk_mad_u16.broadcast_a.src1_lit>(%s, %p) {{imm32 = {gx.MUL1 >> 16 << 16}}} : ({v}, {v}) -> {v}

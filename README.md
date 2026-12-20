@@ -5,8 +5,8 @@
 Serves the full **DeepSeek-V4.1-Flash-1214** from a single 128 GB AMD Strix Halo (`gfx1151`) through an OpenAI-compatible API: DSpark speculative
 decoding and copy drafting, image input, a 1,048,576-token context and four conversations at once.
 
-> **Status: fourth release, 2026-12-20:** replies to pictures no longer break off (in the releases before, about one in six did: update if you use images),
-> and prefill is 2% faster. Measured on one machine.
+> **Status: fifth release, 2026-12-20:** prefill 1 to 5% and generation for three and four conversations 2 to 3% faster, with the same replies. The fourth
+> release fixed replies to pictures that broke off (about one in six before: update if you use images). Measured on one machine.
 >
 > **On Ubuntu 26.04, boot with `kho=off`** (see [Requirements](#requirements)): the kernel otherwise keeps 8.7 GiB that the GPU cannot use, and the server does not start.
 
@@ -29,9 +29,9 @@ Measured with the functions of [sparkDash](https://github.com/MiaAI-Lab/sparkDas
 | Concurrency | Aggregate (tok/s) | Per stream (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
 | **x1** | **30.1** | 30.1 | `466 ms` |
-| **x2** | **41.5** | 20.7 | `577 ms` |
-| **x3** | **51.1** | 17.0 | `622 ms` |
-| **x4** | **61.8** | 15.5 | `767 ms` |
+| **x2** | **41.3** | 20.7 | `577 ms` |
+| **x3** | **52.2** | 17.4 | `622 ms` |
+| **x4** | **63.6** | 15.9 | `767 ms` |
 
 x1 is the median of 36 runs between 27.1 and 36.7: the sampled text decides how many drafts are accepted. The release before gives 28.9 on the same test;
 earlier versions of this page said 34.4 and 31.1, from fewer runs. Two to four streams run without drafts, which is faster here. Greedy, thinking off, one
@@ -41,16 +41,16 @@ stream: 28 to 32 tok/s on prose, 46 on code; 77 repeating a file (first release)
 
 | Context | Prompt tokens | Prefill (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| **4K** | `4,116` | **1,403** | `3.29 s` |
-| **8K** | `8,210` | **1,397** | `6.26 s` |
-| **16K** | `16,406` | **1,384** | `12.23 s` |
-| **32K** | `32,789` | **1,373** | `24.26 s` |
+| **4K** | `4,116` | **1,422** | `3.24 s` |
+| **8K** | `8,210` | **1,413** | `6.19 s` |
+| **16K** | `16,406` | **1,407** | `12.02 s` |
+| **32K** | `32,789` | **1,384** | `24.06 s` |
 | **64K** | `65,559` | **1,267** | `52.14 s` |
 | **128K** | `131,097` | **1,221** | `107.74 s` |
 | **256K** | `262,167` | **1,124** | `233.57 s` |
 
 4K to 32K are means of six runs on two fresh servers, after a warm-up run; 64K and up are from the first release, not measured again. Runs differ by 2 to 4%. Real text and code
-is slower than this filler: about 1,120 tok/s at 4K to 5K tokens, 1,190 at 10K and 1,200 to 1,250 at 20K to 40K, with the Engram rows already in the file cache.
+is slower than this filler: about 1,140 tok/s at 4K to 5K tokens, 1,210 at 10K and 1,240 to 1,270 at 20K to 40K, with the Engram rows already in the file cache.
 Prompts under 2K run at about 1,000. After pictures, prefill is 1 to 1.5% slower: the vision tower takes memory from the file cache.
 
 ---
@@ -62,14 +62,14 @@ inference code including its cache compression. How often is the served token al
 
 | Six prompts of 14 to 3,688 tokens | First choices |
 | --- | ---: |
-| This release, drafting on | 928 of 960 (96.7%) |
+| This release and the fourth (same replies), drafting on | 928 of 960 (96.7%) |
 | Third release, drafting on | 941 of 960 (98.0%) |
 | Second release, drafting on | 935 of 956 (97.8%) |
 | First release, drafting on | 928 of 956 (97.1%) |
 | First release, drafting off | 937 of 957 (97.9%) |
 
-The two long prompts: 149 (971 tokens) and 151 (3,688 tokens) of 160 in this release. That this release scores lower than the one before is chance: on ten other
-prompts (15 to 1,000 tokens), the build just before its main change gives 1,558 of 1,600 first choices (97.4%) and this release 1,560 (97.5%). Longer prompts are not
+The two long prompts: 149 (971 tokens) and 151 (3,688 tokens) of 160. That this is lower than the third release is chance: on ten other
+prompts (15 to 1,000 tokens), the build just before the main change of the fourth release gives 1,558 of 1,600 first choices (97.4%) and the fourth release 1,560 (97.5%). Longer prompts are not
 judged.
 
 This checks that the kernels compute the model correctly, not how good the model is: for quality benchmarks of the quant, see its author's README. We have

@@ -115,7 +115,7 @@ def dec_store(k2, tn, sfx="", tag="", ind="    "):
     for i in range(tn // 32):
         q = f"{i}{sfx}"
         w = f"{i}{sfx}{tag}"
-        win = g3._windows(k2, ind, __import__("os").environ.get("GEMM_FAST", "0") == "1")
+        win = g3._windows(k2, ind)
         names = set(re.findall(r"(%[A-Za-z_][A-Za-z0-9_]*) = ", win)) | {"%hi", "%mid", "%lo"}
         for d in sorted(names, key=len, reverse=True):
             win = re.sub(re.escape(d) + r"(?![A-Za-z0-9_])", f"{d}{q}_", win)

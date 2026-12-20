@@ -64,7 +64,6 @@ Benchmarks: the GPU is shared and its clock follows the load, so compare under s
 
 ## Tried, no gain (do not repeat)
 
-- Full-rate hash multiply in the wave32 prefill GEMMs: 20% slower (kept in wave64 decode: +1-2%).
 - Prefill's grouped expert GEMM for small decode steps: 36 against 54 tok/s on four streams.
 - HIP versions of the expert decode: u24 multiply, fewer instructions, other tile orders. Only wave64 helped, and it is in Loom now.
 - Skipping unused dense rows at 4 rows or fewer: no change.
@@ -183,3 +182,15 @@ a word all 384 gate scores of layer 39 are far below 0 (largest -8; usually 2 to
   last launch of a step failed: layer 39), then the reference model with image rows (`ds4/ref_model.py`, `image=`).
 - The cut-off reply on Loom 0.3.1.dev0 was this bug, not Loom's.
 - A picture check needs many free descriptions: 14 questions with known answers had missed it. `tools/image_check.py` now adds 40 random drawings.
+
+## Hidden function calls in the trellis loops (2026-12-20)
+
+`low.func.def` without `inline` stays a real function: the decode loops made 8 `s_swappc` calls a step for `x3_hash64` (107 instructions, 74 with `inline`). The
+earlier finding "full-rate multiply in the prefill GEMMs: 20% slower" measured these calls. Look at the machine code of a hot loop before believing a timing:
+`loom-compile k.loom --target=amdgpu:gfx1151 --output=k.elf`, `llvm-objdump-21 -d --mcpu=gfx1151` (it misreads `v_mul_lo_u32` with a literal).
+- Decode experts (`gen_moes`, one layer): 815 -> 792 us at 4 tokens, 1,652 -> 1,630 at 8. Now the reads bind: 16 tokens w1 / w3 2,014 us, reads alone 1,833,
+  unpacking alone 1,584 (was 1,830), neither 921.
+- Prefill GEMMs with the full-rate multiply: experts of a layer 60.3 -> 58.4 ms, wq_b 2,491 -> 2,404 us, wo_b 2,101 -> 2,062, w1 675 -> 659.
+- Raw read speed of the chip (512 MB, nothing else): 4 bytes a lane and load 209 GB/s, 8 bytes 215, 16 bytes 234 to 239.
+- Served, both changes, two fresh servers each, replies identical: sparkDash prefill +1.2 to 1.4% (1,422 / 1,413 / 1,407 / 1,384 at 4K to 32K), real text +1.7 to 4.7%;
+  decode x1 +1 to 2%, x2 unchanged, x3 51.1 -> 52.2, x4 61.9 -> 63.6.

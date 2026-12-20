@@ -157,7 +157,7 @@ def test(layer, T, NE):
     d = WORK / f"l{layer}_t{T}"
     c = build(d, T, data)
     tail = "".join(f'  check.file.write.npy value(%{k}) path("{k}.npy") mode(always) : {c.ty["%" + k]}\n' for k in ("y", "mqp", "mqi", "mqt"))
-    (d / "t.loom").write_text(gen_exl3.target() + gen_exl3.target64() + gen_gmv3.hash_fn() + mq.library() + c.text("moeq", [ln for _, ln in c.lines], tail))
+    (d / "t.loom").write_text(gen_exl3.target() + gen_exl3.target64() + gen_gmv3.hash_fn() + gen_gmv3.hash_fn(32) + mq.library() + c.text("moeq", [ln for _, ln in c.lines], tail))
     ys = []
     for _ in range(3):
         r = subprocess.run([str(LOOM / "loom-test"), str(d / "t.loom"), "--device=amdgpu", f"--file-output-root={d / 'out'}"], capture_output=True, text=True, cwd=d)
@@ -185,7 +185,7 @@ def bench(T):
                 svh2=np.ones((mq.E + 1, mq.H), np.float16), mqt=tv, mqr=rows, mqi=inv, mqp=pl)
     d = WORK / f"bench_t{T}"
     c = build(d, T, data)
-    src, names = gen_exl3.target() + gen_exl3.target64() + gen_gmv3.hash_fn() + mq.library(), []
+    src, names = gen_exl3.target() + gen_exl3.target64() + gen_gmv3.hash_fn() + gen_gmv3.hash_fn(32) + mq.library(), []
     for i, (kern, ln) in enumerate(c.lines):
         names.append((f"b{i}", kern))
         src += c.text(f"b{i}", [ln]) + f"check.benchmark<@b{i}> @bm_b{i}\n"
