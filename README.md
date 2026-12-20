@@ -50,7 +50,7 @@ stream: 28 to 32 tok/s on prose, 46 on code; 77 repeating a file (first release)
 | **256K** | `262,167` | **1,124** | `233.57 s` |
 
 4K to 32K are means of four runs on two fresh servers; 64K and up are from the first release, not measured again. Runs differ by 2 to 4%. Real text and code
-is slower than this filler: about 1,100 tok/s at 4K to 5K tokens, 1,160 at 10K and 1,200 at 20K to 40K, with the Engram rows already in the file cache.
+is slower than this filler: about 1,100 tok/s at 4K to 5K tokens, 1,170 at 10K and 1,200 to 1,230 at 20K to 40K, with the Engram rows already in the file cache.
 Prompts under 2K run at about 1,000. After pictures, prefill is 1 to 1.5% slower: the vision tower takes memory from the file cache.
 
 ---

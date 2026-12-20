@@ -158,3 +158,9 @@ Forced widths (`DSP_COST`), tokens counted from the stream (the server's epoch c
   At best 39.5 tok/s against 41.5 without drafts. About 16 ms a round are left for the drafter; at zero it would be ~48 tok/s. Dropped.
 - A mean over sampled texts misleads: one reply that repeated itself ran at 78 tok/s. Use medians, or the same greedy text.
 - `ROUND_MS` from 5 rows on is older than the 16-row kernel.
+
+## Narrower tiles for the largest and the 16-row expert class (2026-12-20)
+
+128 columns a tile instead of 256, one layer, real routing: 65-128 rows 34.0 -> 31.9 ms, 5-16 rows 6.9 -> 6.7; 17-64 rows are fastest at 256.
+128 x 64 and waves of 16 x 128: slower. Served: +1.0% on real text (0.5 to 1.3), replies identical to the wide tiles'. The largest class is bound by its
+WMMAs: 34.1 ms, 14.2 without them, 32.2 without the hash multiply, 33.1 without the weight reads.
