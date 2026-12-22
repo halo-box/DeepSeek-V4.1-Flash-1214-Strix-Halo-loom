@@ -202,6 +202,8 @@ places, such prompts were almost never reused.
 
 ## Troubleshooting
 
+- **"quant checksum mismatch" with `README.md: FAILED`**: the quant's README changed after its `SHA256SUMS` was written; `git pull`, the check now
+  skips `.md` files.
 - **"the kernel keeps several GiB for kexec handover"**: boot with `kho=off`, see Requirements.
 - **"only N GiB of memory usable"**: close other programs. `Shmem` in `/proc/meminfo` is memory held by files in a RAM-backed folder.
 - **503 "retained state leaves insufficient completion capacity"**: lower `MAX_TOKENS` or `CONTEXT`.

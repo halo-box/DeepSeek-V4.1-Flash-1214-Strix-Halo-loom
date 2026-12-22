@@ -50,8 +50,8 @@ for s in 47 48; do
   [[ -f "$ENGRAM_DIR/model-000$s-of-00048.safetensors" ]] || hf_get "$ENGRAM_REPO" "$ENGRAM_DIR" "model-000$s-of-00048.safetensors"
 done
 if [[ "${VERIFY:-1}" == 1 && ! -f "$MODEL_DIR/.loom-verified" ]]; then
-  say "verifying the quant (SHA256SUMS, a few minutes)"
-  (cd "$MODEL_DIR" && sha256sum -c --quiet SHA256SUMS) || die "quant checksum mismatch in $MODEL_DIR"
+  say "verifying the quant (SHA256SUMS without the .md files, a few minutes)"   # its README.md changed after SHA256SUMS was written
+  (cd "$MODEL_DIR" && grep -v '\.md$' SHA256SUMS | sha256sum -c --quiet) || die "quant checksum mismatch in $MODEL_DIR"
   touch "$MODEL_DIR/.loom-verified"
 fi
 if [[ "${VERIFY:-1}" == 1 && ! -f "$ENGRAM_DIR/.loom-verified" ]]; then
