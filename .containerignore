@@ -1,0 +1,14 @@
+.git
+.local
+.cache
+.venv
+.venv-loom
+.venv-x3
+build
+logs
+run
+results
+ref
+scripts/local.sh
+**/__pycache__
+**/*.pyc

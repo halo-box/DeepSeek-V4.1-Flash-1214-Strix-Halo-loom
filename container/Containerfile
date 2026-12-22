@@ -1,0 +1,39 @@
+# Two images of the recipe, built from the repository root:
+#   podman build -f container/Containerfile --target serve   -t ds4-loom:serve   .
+#   podman build -f container/Containerfile --target toolbox -t ds4-loom:toolbox .
+# serve:   start.sh in the foreground; the weights are mounted at /models, the package is built there on the first start.
+# toolbox: the same environments in a toolbx image, for the repository in your home folder.
+# Loom's wheel brings its own GPU runtime: the images need /dev/kfd and /dev/dri, not ROCm.
+
+ARG SERVE_BASE=docker.io/library/ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c
+ARG TOOLBOX_BASE=quay.io/toolbx/ubuntu-toolbox:26.04@sha256:50f1148482ef4e50e71983d144652c807052fba93586b918729a0696072bad6b
+
+FROM ${SERVE_BASE} AS serve
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+ENV LOOM_VENV=/opt/ds4/venv-loom PY_VENV=/opt/ds4/venv LOOM_SKILLS_DIR=/opt/ds4/loom-skills
+COPY scripts/config.sh scripts/prepare.sh /opt/ds4/recipe/scripts/
+RUN ONLY=toolchain /opt/ds4/recipe/scripts/prepare.sh && rm -rf /root/.cache
+COPY . /opt/ds4/recipe
+ENV MODEL_DIR=/models/DeepSeek-V4.1-Flash-1214-One-DGX-Spark \
+    ENGRAM_DIR=/models/DeepSeek-V4.1-Flash-1214 \
+    WORK_DIR=/models/loom \
+    BUILD_DIR=/models/loom/container/build \
+    LOG_DIR=/models/loom/container/logs \
+    RUN_DIR=/run/ds4 \
+    FOREGROUND=1
+EXPOSE 8888
+ENTRYPOINT ["/opt/ds4/recipe/start.sh"]
+
+FROM ${TOOLBOX_BASE} AS toolbox
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=serve /opt/ds4/venv-loom /opt/ds4/venv-loom
+COPY --from=serve /opt/ds4/venv /opt/ds4/venv
+COPY --from=serve /opt/ds4/loom-skills /opt/ds4/loom-skills
+COPY container/toolbox-env.sh /etc/profile.d/ds4-loom.sh
+RUN git config --system --add safe.directory /opt/ds4/loom-skills
+LABEL com.github.containers.toolbox="true" \
+      org.opencontainers.image.title="DeepSeek-V4.1-Flash-1214 on Strix Halo with Loom (toolbox)"

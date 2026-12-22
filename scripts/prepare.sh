@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-time (and after-update) preparation: toolchain, weights, derived files, Loom package. Idempotent: each step skips
-# work whose output is already there and current. FORCE_BUILD=1 rebuilds the package; VERIFY=0 skips the checksum pass.
+# work whose output is already there and current. FORCE_BUILD=1 rebuilds the package; VERIFY=0 skips the checksum pass;
+# ONLY=toolchain stops after the environments (container images).
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 cd "$RECIPE"
@@ -34,6 +35,7 @@ if [[ "$(git -C "$LOOM_SKILLS_DIR" rev-parse --short=9 HEAD)" != "${LOOM_SKILLS_
   git -C "$LOOM_SKILLS_DIR" fetch --quiet origin
   git -C "$LOOM_SKILLS_DIR" checkout --quiet "$LOOM_SKILLS_REF"
 fi
+[[ "${ONLY:-}" == toolchain ]] && exit 0
 
 # ---------------------------------------------------------------- weights
 hf_get() {   # repo dir [include patterns...]
@@ -81,8 +83,8 @@ if [[ ! -f "$WORK_DIR/ds4-moe.safetensors" ]]; then
   "$PY" ds4/make_pack.py "$WORK_DIR/ds4-moe.safetensors.part"
   mv "$WORK_DIR/ds4-moe.safetensors.part" "$WORK_DIR/ds4-moe.safetensors"
 fi
-ln -sfn "$ENGRAM_DIR/model-00047-of-00048.safetensors" "$WORK_DIR/ds4-engram-1.safetensors"
-ln -sfn "$ENGRAM_DIR/model-00048-of-00048.safetensors" "$WORK_DIR/ds4-engram-14.safetensors"
+ln -sfnr "$ENGRAM_DIR/model-00047-of-00048.safetensors" "$WORK_DIR/ds4-engram-1.safetensors"   # relative: valid in a container that mounts the folders elsewhere
+ln -sfnr "$ENGRAM_DIR/model-00048-of-00048.safetensors" "$WORK_DIR/ds4-engram-14.safetensors"
 
 # ---------------------------------------------------------------- Loom package
 stamp="$(cat kit/*.py kit/draft/*.py kit/vision/*.py x3k/gen_*.py ds4/make_cfg.py ds4/chat/*.json ds4/chat/*.loom | sha256sum | cut -c1-16) $CONTEXT $PREFILL $DRAFT_DEPTH $ROWS $MAX_TOKENS $PREFIX_CACHE $SERVED_NAME $LOOM_VERSION $LOOM_SKILLS_REF $VISION"

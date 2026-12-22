@@ -138,6 +138,40 @@ In `scripts/local.sh` or the environment; all of them are in `scripts/config.sh`
 
 `systemd/ds4-loom.service` is an optional user service.
 
+## Containers (best effort)
+
+`container/Containerfile` builds two Ubuntu 26.04 images. Both work with the GPU (Loom's kernel tests pass in them) and build a package that is
+byte for byte the one we serve, but we have not served the model from a container yet: treat them as best effort.
+
+Use podman with `crun` (Ubuntu: `sudo apt install podman crun`). With `runc` the container loses the `render` group and cannot open the GPU.
+No ROCm in the image: Loom's wheel brings its own runtime and needs only `/dev/kfd` and `/dev/dri`.
+
+**Serving**: `start.sh` in the foreground. The folder with the weights is mounted at `/models`, laid out as the defaults under
+`~/models/ds41-1214`; the first start fetches what is missing, regroups the experts and builds the package in `/models/loom/container`.
+
+```bash
+podman build -f container/Containerfile --target serve -t ds4-loom:serve .
+podman run -d --name ds4-loom --init --network host \
+  --device /dev/kfd --device /dev/dri --group-add keep-groups \
+  --security-opt seccomp=unconfined --security-opt label=disable \
+  -v ~/models/ds41-1214:/models ds4-loom:serve
+podman logs -f ds4-loom    # "ready: ..." when it answers; podman stop ds4-loom stops it
+```
+
+Settings go in as `-e NAME=value` (`-e PORT=8888`). The memory needs are the same as without a container: nothing else running.
+
+**Working in it**: the same environments in a toolbx image, for the repository in your home folder. On Ubuntu use distrobox, which keeps the `render` group:
+
+```bash
+podman build -f container/Containerfile --target toolbox -t ds4-loom:toolbox .
+distrobox create --name ds4-loom --image localhost/ds4-loom:toolbox --additional-flags "--group-add keep-groups"
+distrobox enter ds4-loom
+./start.sh
+```
+
+Plain `toolbox create --image localhost/ds4-loom:toolbox` works only where `/dev/kfd` and the render node are readable by every user (Fedora):
+Ubuntu's toolbox drops the `render` group and has no option to keep it.
+
 ## Shared system prompts
 
 A new conversation reuses the part of an earlier prompt that is the same, in whole blocks of 4,096 tokens, so a shared system prompt is read once.

@@ -49,5 +49,6 @@ if grep -q '"vision"' "$BUILD_DIR/pkg/model.json"; then   # room for the image t
 fi
 echo "ready: http://$probe:$PORT/v1  model $SERVED_NAME  (pid $PID, log $LOG)"
 if [[ "${FOREGROUND:-0}" == 1 ]]; then
-  wait "$PID"
+  trap 'kill -TERM "$PID" 2>/dev/null' TERM INT   # podman stop / Ctrl-C: let loom-serve shut down itself
+  wait "$PID" || wait "$PID"
 fi

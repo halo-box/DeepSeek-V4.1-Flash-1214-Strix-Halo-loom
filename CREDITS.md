@@ -28,6 +28,11 @@ This recipe puts other people's work on another machine. Without the projects be
   quant: 4,096-token chunks, strips that fit the cache, bucketed expert tiles, fused hyper-connections and WMMA attention follow their design.
 - **[Gufo](https://github.com/gufo-org/gufo)** and **Lucebox** (MIT): grouping the experts of several tokens in one decode step, and other techniques loom-fun builds on.
 
+## Containers
+
+- **[kyuz0/amd-strix-halo-toolboxes](https://github.com/kyuz0/amd-strix-halo-toolboxes)**: the container flags for Strix Halo GPUs (`/dev/kfd`, `/dev/dri`,
+  the kept groups, `seccomp=unconfined`) follow their toolboxes.
+
 ## Measurements
 
 - **[MiaAI-Lab/sparkDash](https://github.com/MiaAI-Lab/sparkDash)** (Apache-2.0): the benchmark behind every speed table. `tools/sparkdash/run.mjs` only calls its functions.
